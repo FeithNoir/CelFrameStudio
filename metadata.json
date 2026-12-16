@@ -1,0 +1,8 @@
+{
+  "name": "CelFrame Studio",
+  "description": "Local-first layer-based 2D animation and non-linear web video studio with WebCodecs export, anime subtitle compositing, keyframe animation, and MCP automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

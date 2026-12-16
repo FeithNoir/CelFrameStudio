@@ -1,0 +1,177 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* 60% Dominant Neutral Canvas — Daylight DORFic */
+  --bg-canvas: #F4F3EF;
+  --bg-well: #ECEAE3;
+  /* 30% Structural Surfaces */
+  --bg-surface: #E6E4DD;
+  --bg-surface-elevated: rgba(230, 228, 221, 0.88);
+  --border-hairline: rgba(20, 22, 25, 0.13);
+  --border-strong: rgba(20, 22, 25, 0.24);
+  /* 10% Accent Budget */
+  --accent-primary: #FF5A1F;
+  --accent-secondary: #0066FF;
+  /* Typography */
+  --text-primary: #141619;
+  --text-secondary: #434954;
+  --text-muted: #646B78;
+
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+.dark {
+  /* 60% Dominant Neutral Canvas — Studio Nocturne */
+  --bg-canvas: #141619;
+  --bg-well: #101215;
+  /* 30% Structural Surfaces */
+  --bg-surface: #1E2126;
+  --bg-surface-elevated: rgba(30, 33, 38, 0.9);
+  --border-hairline: rgba(244, 243, 239, 0.11);
+  --border-strong: rgba(244, 243, 239, 0.22);
+  /* 10% Accent Budget */
+  --accent-primary: #FF6B35;
+  --accent-secondary: #38BDF8;
+  /* Typography */
+  --text-primary: #F4F3EF;
+  --text-secondary: #C8CCD4;
+  --text-muted: #8C94A3;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    margin: 0;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom hairline scrollbars fitting DORFic industrial precision */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-well);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Deterministic CSS Animation Presets (scrubbed via Web Animations API / frame math) */
+@keyframes anime-subtitle-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes character-entrance {
+  0% {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes character-bounce {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes slow-zoom {
+  0% {
+    transform: scale(1);
+  }
+  100% {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes parallax-drift {
+  0% {
+    transform: translateX(-12px) scale(1.04);
+  }
+  100% {
+    transform: translateX(12px) scale(1.04);
+  }
+}
+
+@keyframes cinematic-fade {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes shake-impact {
+  0%, 100% {
+    transform: translate(0, 0);
+  }
+  20% {
+    transform: translate(-6px, 3px);
+  }
+  40% {
+    transform: translate(6px, -4px);
+  }
+  60% {
+    transform: translate(-4px, -2px);
+  }
+  80% {
+    transform: translate(4px, 2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-safe-ui {
+    transition-duration: 0.01ms !important;
+  }
+}
