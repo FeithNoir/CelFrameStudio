@@ -1,5 +1,6 @@
 import type {AssetRecord, Clip, Track} from '../types/studio';
 import {interpolateClipState} from './keyframeMath';
+import {applyMasterHeadroom, fadeGainAt} from './audioMastering';
 
 /**
  * Extracts normalized peak waveform buckets (0..1) from an audio Blob using Web Audio API.
@@ -155,6 +156,59 @@ export function createStarterAnimeWavBlobs(): {
   };
 }
 
+export function resolveAudioClipDurationMs(clip: Clip, sequenceDurationMs: number, sourceDurationMs?: number): number {
+  if (clip.loopToSequenceEnd) {
+    return Math.max(clip.durationMs, sequenceDurationMs - clip.startTimeMs);
+  }
+  if (clip.loopCount && clip.loopCount > 1) {
+    const sourceMs = sourceDurationMs ?? clip.durationMs;
+    return Math.max(clip.durationMs, sourceMs * clip.loopCount);
+  }
+  return clip.durationMs;
+}
+
+function scheduleClipGain(
+  gain: GainNode,
+  clip: Clip,
+  playheadMs: number,
+  audibleDurationMs: number,
+  baseNow: number
+) {
+  const localStartMs = Math.max(0, playheadMs - clip.startTimeMs);
+  const stateAtStart = interpolateClipState(clip, Math.max(playheadMs, clip.startTimeMs));
+  const fade = fadeGainAt(localStartMs, audibleDurationMs, clip.fadeInMs ?? 0, clip.fadeOutMs ?? 0);
+  gain.gain.setValueAtTime(stateAtStart.volume * fade, baseNow);
+
+  const fadeInMs = clip.fadeInMs ?? 0;
+  if (fadeInMs > 0 && localStartMs < fadeInMs) {
+    gain.gain.linearRampToValueAtTime(
+      stateAtStart.volume,
+      baseNow + (fadeInMs - localStartMs) / 1000
+    );
+  }
+
+  const sortedKf = [...clip.keyframes]
+    .filter((k) => k.values.volume !== undefined)
+    .sort((a, b) => a.timeMs - b.timeMs);
+  for (const kf of sortedKf) {
+    const absClipTimeMs = clip.startTimeMs + kf.timeMs;
+    if (absClipTimeMs > playheadMs) {
+      const delaySec = (absClipTimeMs - playheadMs) / 1000;
+      const fadeAtKf = fadeGainAt(kf.timeMs, audibleDurationMs, clip.fadeInMs ?? 0, clip.fadeOutMs ?? 0);
+      gain.gain.linearRampToValueAtTime((kf.values.volume ?? 1) * fadeAtKf, baseNow + delaySec);
+    }
+  }
+
+  const fadeOutMs = clip.fadeOutMs ?? 0;
+  if (fadeOutMs > 0) {
+    const fadeOutStartMs = clip.startTimeMs + audibleDurationMs - fadeOutMs;
+    if (fadeOutStartMs > playheadMs) {
+      gain.gain.setValueAtTime(stateAtStart.volume, baseNow + (fadeOutStartMs - playheadMs) / 1000);
+      gain.gain.linearRampToValueAtTime(0.0001, baseNow + (clip.startTimeMs + audibleDurationMs - playheadMs) / 1000);
+    }
+  }
+}
+
 /**
  * Manages real-time Web Audio playback synced to the timeline playhead.
  */
@@ -163,13 +217,21 @@ export class TimelineAudioEngine {
   private bufferCache = new Map<string, AudioBuffer>();
   private activeSources: Array<{source: AudioBufferSourceNode; gain: GainNode}> = [];
   private masterGain: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.connect(this.ctx.destination);
+      this.limiter = this.ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -1.0;
+      this.limiter.knee.value = 0.8;
+      this.limiter.ratio.value = 12;
+      this.limiter.attack.value = 0.003;
+      this.limiter.release.value = 0.12;
+      this.masterGain.connect(this.limiter);
+      this.limiter.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -211,20 +273,23 @@ export class TimelineAudioEngine {
     playheadMs: number,
     tracks: Track[],
     clips: Clip[],
-    assets: AssetRecord[]
+    assets: AssetRecord[],
+    sequenceDurationMs?: number
   ): Promise<void> {
     this.stopAll();
     const ctx = this.ensureContext();
     const hasSolo = tracks.some((t) => t.solo);
     const assetMap = new Map(assets.map((a) => [a.id, a]));
     const trackMap = new Map(tracks.map((t) => [t.id, t]));
+    const seqDur = sequenceDurationMs ?? Math.max(0, ...clips.map((c) => c.startTimeMs + c.durationMs));
 
     const audioClips = clips.filter((c) => {
       if (c.kind !== 'audio' || !c.assetId) return false;
       const track = trackMap.get(c.trackId);
       if (!track || track.muted) return false;
       if (hasSolo && !track.solo) return false;
-      return c.startTimeMs + c.durationMs > playheadMs;
+      const audible = resolveAudioClipDurationMs(c, seqDur, assetMap.get(c.assetId)?.durationMs);
+      return c.startTimeMs + audible > playheadMs;
     });
 
     const baseNow = ctx.currentTime;
@@ -235,53 +300,124 @@ export class TimelineAudioEngine {
       const buffer = await this.ensureBuffer(asset);
       if (!buffer) continue;
 
+      const audibleDurationMs = resolveAudioClipDurationMs(clip, seqDur, Math.round(buffer.duration * 1000));
       const source = ctx.createBufferSource();
       source.buffer = buffer;
+      const shouldLoop = Boolean(clip.loopToSequenceEnd || (clip.loopCount && clip.loopCount > 1));
+      source.loop = shouldLoop;
+      if (shouldLoop) {
+        source.loopStart = clip.inPointMs / 1000;
+        source.loopEnd = Math.min(buffer.duration, (clip.outPointMs || buffer.duration * 1000) / 1000);
+      }
 
       const gain = ctx.createGain();
-      const stateAtStart = interpolateClipState(
-        clip,
-        Math.max(playheadMs, clip.startTimeMs)
-      );
-      gain.gain.setValueAtTime(stateAtStart.volume, baseNow);
-
-      // Schedule volume ducking keyframes cleanly
-      const sortedKf = [...clip.keyframes]
-        .filter((k) => k.values.volume !== undefined)
-        .sort((a, b) => a.timeMs - b.timeMs);
-      for (const kf of sortedKf) {
-        const absClipTimeMs = clip.startTimeMs + kf.timeMs;
-        if (absClipTimeMs > playheadMs) {
-          const delaySec = (absClipTimeMs - playheadMs) / 1000;
-          gain.gain.linearRampToValueAtTime(
-            kf.values.volume ?? 1,
-            baseNow + delaySec
-          );
-        }
-      }
+      scheduleClipGain(gain, clip, playheadMs, audibleDurationMs, baseNow);
 
       source.connect(gain);
       gain.connect(this.masterGain!);
 
       const delaySec = Math.max(0, (clip.startTimeMs - playheadMs) / 1000);
-      const offsetSec =
-        Math.max(0, playheadMs - clip.startTimeMs + clip.inPointMs) / 1000;
+      const elapsedInClipMs = Math.max(0, playheadMs - clip.startTimeMs);
+      const sourceSpanMs = Math.max(1, (clip.outPointMs || buffer.duration * 1000) - clip.inPointMs);
+      const offsetSec = shouldLoop
+        ? (clip.inPointMs + (elapsedInClipMs % sourceSpanMs)) / 1000
+        : Math.max(0, elapsedInClipMs + clip.inPointMs) / 1000;
       const remainingDurSec = Math.max(
         0.01,
-        (clip.startTimeMs + clip.durationMs - Math.max(playheadMs, clip.startTimeMs)) /
-          1000
+        (clip.startTimeMs + audibleDurationMs - Math.max(playheadMs, clip.startTimeMs)) / 1000
       );
 
       if (offsetSec < buffer.duration) {
         source.start(
           baseNow + delaySec,
           offsetSec,
-          Math.min(remainingDurSec, buffer.duration - offsetSec)
+          shouldLoop ? remainingDurSec : Math.min(remainingDurSec, buffer.duration - offsetSec)
         );
         this.activeSources.push({source, gain});
       }
     }
   }
+}
+
+export async function mixProjectAudioOffline(
+  project: {durationMs: number; tracks: Track[]; clips: Clip[]},
+  assets: AssetRecord[],
+  sampleRate = 48000
+): Promise<AudioBuffer | null> {
+  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
+  const hasSolo = project.tracks.some((t) => t.solo);
+  const audioClips = project.clips.filter((c) => {
+    if (c.kind !== 'audio' || !c.assetId) return false;
+    const t = trackMap.get(c.trackId);
+    if (!t || t.muted) return false;
+    if (hasSolo && !t.solo) return false;
+    return true;
+  });
+
+  if (audioClips.length === 0) return null;
+
+  const totalSamples = Math.ceil((project.durationMs / 1000) * sampleRate);
+  const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
+  const assetMap = new Map(assets.map((a) => [a.id, a]));
+
+  for (const clip of audioClips) {
+    const asset = assetMap.get(clip.assetId!);
+    if (!asset?.srcUrl) continue;
+    try {
+      const res = await fetch(asset.srcUrl);
+      const arr = await res.arrayBuffer();
+      const decoded = await offline.decodeAudioData(arr);
+      const audibleDurationMs = resolveAudioClipDurationMs(
+        clip,
+        project.durationMs,
+        Math.round(decoded.duration * 1000)
+      );
+
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      const shouldLoop = Boolean(clip.loopToSequenceEnd || (clip.loopCount && clip.loopCount > 1));
+      src.loop = shouldLoop;
+      if (shouldLoop) {
+        src.loopStart = clip.inPointMs / 1000;
+        src.loopEnd = Math.min(decoded.duration, (clip.outPointMs || decoded.duration * 1000) / 1000);
+      }
+
+      const gain = offline.createGain();
+      const initState = interpolateClipState(clip, clip.startTimeMs);
+      const fadeInMs = clip.fadeInMs ?? 0;
+      const fadeOutMs = clip.fadeOutMs ?? 0;
+      gain.gain.setValueAtTime(fadeInMs > 0 ? 0.0001 : initState.volume, clip.startTimeMs / 1000);
+      if (fadeInMs > 0) {
+        gain.gain.linearRampToValueAtTime(initState.volume, (clip.startTimeMs + fadeInMs) / 1000);
+      }
+
+      const sortedKf = [...clip.keyframes]
+        .filter((k) => k.values.volume !== undefined)
+        .sort((a, b) => a.timeMs - b.timeMs);
+      for (const kf of sortedKf) {
+        const fade = fadeGainAt(kf.timeMs, audibleDurationMs, fadeInMs, fadeOutMs);
+        gain.gain.linearRampToValueAtTime(
+          (kf.values.volume ?? 1) * fade,
+          (clip.startTimeMs + kf.timeMs) / 1000
+        );
+      }
+
+      if (fadeOutMs > 0) {
+        const fadeStart = clip.startTimeMs + audibleDurationMs - fadeOutMs;
+        gain.gain.setValueAtTime(initState.volume, Math.max(clip.startTimeMs, fadeStart) / 1000);
+        gain.gain.linearRampToValueAtTime(0.0001, (clip.startTimeMs + audibleDurationMs) / 1000);
+      }
+
+      src.connect(gain);
+      gain.connect(offline.destination);
+      src.start(clip.startTimeMs / 1000, clip.inPointMs / 1000, audibleDurationMs / 1000);
+    } catch {
+      // Skip unreadable audio clip
+    }
+  }
+
+  const mixed = await offline.startRendering();
+  return applyMasterHeadroom(mixed);
 }
 
 export const timelineAudioEngine = new TimelineAudioEngine();

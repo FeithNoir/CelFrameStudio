@@ -18,6 +18,9 @@ export type MediaValidationResult = ValidatedMediaFile | RejectedMediaFile;
 const MAX_FILE_SIZE_BYTES = 250 * 1024 * 1024; // 250 MB safety cap in browser mode
 const MAX_TEXT_ASSET_BYTES = 5 * 1024 * 1024; // 5 MB cap for SVG/SRT/VTT
 
+const AUDIO_FTYP_BRANDS = new Set(['M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ']);
+const VIDEO_FTYP_BRANDS = new Set(['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'MSNV', 'dash']);
+
 function startsWithBytes(bytes: Uint8Array, signature: number[], offset = 0): boolean {
   if (bytes.length < offset + signature.length) return false;
   for (let i = 0; i < signature.length; i++) {
@@ -32,6 +35,75 @@ function asciiAt(bytes: Uint8Array, offset: number, text: string): boolean {
     if (bytes[offset + i] !== text.charCodeAt(i)) return false;
   }
   return true;
+}
+
+function readBrand(bytes: Uint8Array, offset: number): string {
+  if (bytes.length < offset + 4) return '';
+  return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+}
+
+function collectFtypBrands(bytes: Uint8Array): string[] {
+  const brands = [readBrand(bytes, 8)];
+  // Compatible brands begin at offset 16 after major brand + minor version
+  for (let offset = 16; offset + 4 <= bytes.length; offset += 4) {
+    brands.push(readBrand(bytes, offset));
+  }
+  return brands.filter(Boolean);
+}
+
+function classifyIsoBmff(bytes: Uint8Array, file: File, ext: string): MediaValidationResult {
+  if (asciiAt(bytes, 8, 'avif') || asciiAt(bytes, 8, 'avis')) {
+    return {ok: true, kind: 'image', mimeType: 'image/avif', extension: 'avif'};
+  }
+  if (asciiAt(bytes, 8, 'qt  ')) {
+    return {ok: true, kind: 'video', mimeType: 'video/quicktime', extension: 'mov'};
+  }
+
+  const brands = collectFtypBrands(bytes);
+  const mime = (file.type || '').toLowerCase();
+  const audioHint =
+    ext === 'm4a' ||
+    ext === 'm4b' ||
+    ext === 'm4p' ||
+    mime === 'audio/mp4' ||
+    mime === 'audio/x-m4a' ||
+    mime === 'audio/m4a' ||
+    mime === 'audio/aac';
+
+  if (brands.some((brand) => AUDIO_FTYP_BRANDS.has(brand)) || audioHint) {
+    return {ok: true, kind: 'audio', mimeType: 'audio/mp4', extension: ext === 'm4b' ? 'm4b' : 'm4a'};
+  }
+
+  if (brands.some((brand) => VIDEO_FTYP_BRANDS.has(brand)) || ext === 'mp4' || mime.startsWith('video/')) {
+    return {ok: true, kind: 'video', mimeType: 'video/mp4', extension: 'mp4'};
+  }
+
+  return {ok: true, kind: 'video', mimeType: 'video/mp4', extension: 'mp4'};
+}
+
+export function looksLikeProjectBundleText(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text) as {schemaVersion?: unknown; project?: unknown; assets?: unknown};
+    return Boolean(
+      parsed &&
+        typeof parsed === 'object' &&
+        (parsed.schemaVersion === '1.0.0' || parsed.schemaVersion === '1.1.0') &&
+        parsed.project &&
+        Array.isArray(parsed.assets)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function looksLikeProjectBundleFile(file: File): Promise<boolean> {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.celframe.json') || ext === 'json') {
+    const preview = await file.slice(0, 4096).text();
+    return looksLikeProjectBundleText(preview) || preview.includes('"schemaVersion"');
+  }
+  return false;
 }
 
 /**
@@ -77,18 +149,16 @@ export async function validateMediaMagicBytes(file: File): Promise<MediaValidati
 
   // WebM / Matroska: 1A 45 DF A3
   if (startsWithBytes(bytes, [0x1a, 0x45, 0xdf, 0xa3])) {
+    const mime = (file.type || '').toLowerCase();
+    if (ext === 'weba' || mime.startsWith('audio/')) {
+      return {ok: true, kind: 'audio', mimeType: 'audio/webm', extension: 'weba'};
+    }
     return {ok: true, kind: 'video', mimeType: 'video/webm', extension: 'webm'};
   }
 
-  // ISO BMFF (MP4, MOV, AVIF): 'ftyp' at offset 4
+  // ISO BMFF (MP4, MOV, M4A, AVIF): 'ftyp' at offset 4
   if (asciiAt(bytes, 4, 'ftyp')) {
-    if (asciiAt(bytes, 8, 'avif') || asciiAt(bytes, 8, 'avis')) {
-      return {ok: true, kind: 'image', mimeType: 'image/avif', extension: 'avif'};
-    }
-    if (asciiAt(bytes, 8, 'qt  ')) {
-      return {ok: true, kind: 'video', mimeType: 'video/quicktime', extension: 'mov'};
-    }
-    return {ok: true, kind: 'video', mimeType: 'video/mp4', extension: 'mp4'};
+    return classifyIsoBmff(bytes, file, ext);
   }
 
   // OGG: OggS

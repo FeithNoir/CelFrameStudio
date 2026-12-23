@@ -18,6 +18,13 @@ export type CssAnimationPreset =
 
 export type BlendModeKind = 'normal' | 'multiply' | 'screen' | 'overlay';
 
+export type FramingPreset =
+  | 'full-body-center'
+  | 'half-body-left'
+  | 'half-body-center'
+  | 'half-body-right'
+  | 'bust-bottom';
+
 export interface TransformState {
   x: number; // px offset from stage center (1920x1080 space)
   y: number;
@@ -55,6 +62,13 @@ export interface SubtitleStyle {
   lineHeight: number;
 }
 
+export interface NameplateOverlay {
+  enabled: boolean;
+  title: string;
+  role: string;
+  side: 'left' | 'right';
+}
+
 export interface Clip {
   id: string;
   trackId: string;
@@ -73,6 +87,13 @@ export interface Clip {
   subtitle?: SubtitleStyle;
   htmlContent?: string;
   cssFilterCustom?: string;
+  loopToSequenceEnd?: boolean;
+  loopCount?: number;
+  fadeInMs?: number;
+  fadeOutMs?: number;
+  loopCrossfadeMs?: number;
+  framingPreset?: FramingPreset;
+  nameplate?: NameplateOverlay;
 }
 
 export interface Track {
@@ -102,6 +123,7 @@ export interface AssetRecord {
   waveformPeaks?: number[]; // Normalized 0..1 amplitude samples
   fontFamily?: string;
   isBuiltIn?: boolean;
+  missing?: boolean;
   createdAt: number;
 }
 
@@ -119,19 +141,30 @@ export interface Project {
   updatedAt: number;
 }
 
+export const EMBED_ASSET_THRESHOLD_BYTES = 4 * 1024 * 1024;
+
 export interface PortableProjectBundle {
-  schemaVersion: '1.0.0';
+  schemaVersion: '1.0.0' | '1.1.0';
   exportedAt: string;
   project: Project;
   assets: Array<
     Omit<AssetRecord, 'srcUrl'> & {
       embeddedDataUrl?: string;
       srcUrl?: string;
+      archivePath?: string;
     }
   >;
+  largeAssetManifest?: Array<{
+    id: string;
+    name: string;
+    sizeBytes: number;
+    reason: 'exceeds-inline-threshold' | 'external-reference';
+  }>;
 }
 
 export type ExportFormat = 'webm' | 'gif' | 'png-frame';
+
+export type BundleExportMode = 'embed-inline' | 'external-refs' | 'compress-audio' | 'zip-archive';
 
 export interface ExportOptions {
   format: ExportFormat;
@@ -141,6 +174,7 @@ export interface ExportOptions {
   videoBitrateKbps: number;
   includeAudio: boolean;
   alphaChannel: boolean;
+  allowSilentFallback?: boolean;
 }
 
 export interface ExportProgress {
@@ -153,6 +187,15 @@ export interface ExportProgress {
   outputFilename?: string;
   outputBytes?: number;
   elapsedMs?: number;
+  usedFallback?: boolean;
+  audioIncluded?: boolean;
 }
 
 export type StorageBackendKind = 'opfs-indexeddb' | 'indexeddb-only';
+
+export interface OversizedAssetInfo {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  kind: AssetKind;
+}

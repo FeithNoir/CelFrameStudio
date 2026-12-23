@@ -7,6 +7,8 @@ import type {
   ExportProgress,
   Project,
 } from '../types/studio';
+import {mixProjectAudioOffline} from './audioEngine';
+import {nameplateBox} from './framing';
 import {interpolateClipState} from './keyframeMath';
 import {sanitizeHtmlOverlay} from './security';
 
@@ -15,6 +17,36 @@ interface LoadedVisualMedia {
   element: HTMLImageElement | HTMLVideoElement;
   width: number;
   height: number;
+}
+
+type DrawCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+export function detectWebCodecsSupport(): {video: boolean; audio: boolean} {
+  return {
+    video: typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined',
+    audio: typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined',
+  };
+}
+
+export function triggerBrowserDownload(url: string, filename: string): void {
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = 'noopener';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
+async function yieldToMainThread(): Promise<void> {
+  const schedulerWithYield = globalThis as typeof globalThis & {
+    scheduler?: {yield?: () => Promise<void>};
+  };
+  if (schedulerWithYield.scheduler?.yield) {
+    await schedulerWithYield.scheduler.yield();
+    return;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 async function loadVisualAsset(asset: AssetRecord): Promise<LoadedVisualMedia | null> {
@@ -53,14 +85,7 @@ async function loadVisualAsset(asset: AssetRecord): Promise<LoadedVisualMedia | 
   };
 }
 
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-) {
+function drawRoundedRect(ctx: DrawCtx, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
   ctx.lineTo(x + w - r, y);
@@ -74,11 +99,7 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function drawSubtitleClip(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  clip: Clip,
-  stageWidth: number
-) {
+function drawSubtitleClip(ctx: DrawCtx, clip: Clip, stageWidth: number) {
   const sub = clip.subtitle;
   if (!sub || !sub.text.trim()) return;
 
@@ -104,14 +125,7 @@ function drawSubtitleClip(
 
   if (sub.backgroundColor && sub.backgroundColor !== 'transparent') {
     ctx.fillStyle = sub.backgroundColor;
-    drawRoundedRect(
-      ctx,
-      -boxW / 2,
-      -totalHeight / 2 - 14,
-      boxW,
-      totalHeight + 28,
-      12
-    );
+    drawRoundedRect(ctx, -boxW / 2, -totalHeight / 2 - 14, boxW, totalHeight + 28, 12);
     ctx.fill();
   }
 
@@ -143,10 +157,7 @@ function drawSubtitleClip(
   ctx.restore();
 }
 
-function drawHtmlTextClip(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  clip: Clip
-) {
+function drawHtmlTextClip(ctx: DrawCtx, clip: Clip) {
   const cleanHtml = sanitizeHtmlOverlay(clip.htmlContent || '');
   const plainText = cleanHtml
     .replace(/<br\s*\/?>/gi, '\n')
@@ -172,6 +183,29 @@ function drawHtmlTextClip(
   ctx.restore();
 }
 
+function drawNameplate(ctx: DrawCtx, clip: Clip, project: Project) {
+  const plate = clip.nameplate;
+  if (!plate?.enabled || !plate.title.trim()) return;
+  const box = nameplateBox(project, plate);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 0.94;
+  ctx.fillStyle = 'rgba(16, 18, 22, 0.82)';
+  drawRoundedRect(ctx, box.x, box.y, box.width, box.height, 10);
+  ctx.fill();
+  ctx.fillStyle = '#FF6B35';
+  ctx.fillRect(box.x, box.y, 6, box.height);
+  ctx.fillStyle = '#F4F3EF';
+  ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(plate.title, box.x + 24, box.y + 34, box.width - 40);
+  ctx.fillStyle = '#C8CCD4';
+  ctx.font = '500 18px "DM Sans", sans-serif';
+  ctx.fillText(plate.role, box.x + 24, box.y + 64, box.width - 40);
+  ctx.restore();
+}
+
 async function seekVideoElement(video: HTMLVideoElement, timeSec: number): Promise<void> {
   if (Math.abs(video.currentTime - timeSec) < 0.015) return;
   await new Promise<void>((resolve) => {
@@ -185,7 +219,7 @@ async function seekVideoElement(video: HTMLVideoElement, timeSec: number): Promi
 }
 
 async function renderStageFrame(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  ctx: DrawCtx,
   project: Project,
   mediaCache: Map<string, LoadedVisualMedia>,
   timeMs: number,
@@ -224,18 +258,13 @@ async function renderStageFrame(
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, st.opacity));
     ctx.globalCompositeOperation =
-      clip.blendMode === 'normal'
-        ? 'source-over'
-        : (clip.blendMode as GlobalCompositeOperation);
+      clip.blendMode === 'normal' ? 'source-over' : (clip.blendMode as GlobalCompositeOperation);
 
     const filterParts: string[] = [];
     if (st.blur > 0.1) filterParts.push(`blur(${st.blur.toFixed(1)}px)`);
-    if (Math.abs(st.brightness - 1) > 0.01)
-      filterParts.push(`brightness(${st.brightness.toFixed(2)})`);
-    if (Math.abs(st.contrast - 1) > 0.01)
-      filterParts.push(`contrast(${st.contrast.toFixed(2)})`);
-    if (Math.abs(st.saturate - 1) > 0.01)
-      filterParts.push(`saturate(${st.saturate.toFixed(2)})`);
+    if (Math.abs(st.brightness - 1) > 0.01) filterParts.push(`brightness(${st.brightness.toFixed(2)})`);
+    if (Math.abs(st.contrast - 1) > 0.01) filterParts.push(`contrast(${st.contrast.toFixed(2)})`);
+    if (Math.abs(st.saturate - 1) > 0.01) filterParts.push(`saturate(${st.saturate.toFixed(2)})`);
     ctx.filter = filterParts.length > 0 ? filterParts.join(' ') : 'none';
 
     ctx.translate(project.width / 2 + st.x, project.height / 2 + st.y);
@@ -255,25 +284,17 @@ async function renderStageFrame(
           const videoEl = media.element as HTMLVideoElement;
           const localSec = (timeMs - clip.startTimeMs + clip.inPointMs) / 1000;
           await seekVideoElement(videoEl, localSec);
-          const fitScale = Math.min(
-            project.width / media.width,
-            project.height / media.height
-          );
+          const fitScale = Math.min(project.width / media.width, project.height / media.height);
           const drawW = media.width * fitScale;
           const drawH = media.height * fitScale;
           ctx.drawImage(videoEl, -drawW / 2, -drawH / 2, drawW, drawH);
         } else {
           const imgEl = media.element as HTMLImageElement;
           const track = trackMap.get(clip.trackId);
-          // Background tracks cover the stage; character/overlay tracks preserve natural proportional fit
           const fitScale =
             track?.kind === 'background'
               ? Math.max(project.width / media.width, project.height / media.height)
-              : Math.min(
-                  (project.width * 0.85) / media.width,
-                  (project.height * 0.85) / media.height,
-                  1.3
-                );
+              : Math.min((project.width * 0.85) / media.width, (project.height * 0.85) / media.height, 1.3);
           const drawW = media.width * fitScale;
           const drawH = media.height * fitScale;
           ctx.drawImage(imgEl, -drawW / 2, -drawH / 2, drawW, drawH);
@@ -282,72 +303,120 @@ async function renderStageFrame(
     }
 
     ctx.restore();
+    drawNameplate(ctx, clip, project);
   }
 
   ctx.restore();
 }
 
-/**
- * Renders mixed timeline audio tracks offline into a stereo Float32 buffer for WebM Opus encoding.
- */
-async function mixProjectAudioOffline(
-  project: Project,
-  assets: AssetRecord[],
-  sampleRate = 48000
-): Promise<AudioBuffer | null> {
-  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
-  const hasSolo = project.tracks.some((t) => t.solo);
-  const audioClips = project.clips.filter((c) => {
-    if (c.kind !== 'audio' || !c.assetId) return false;
-    const t = trackMap.get(c.trackId);
-    if (!t || t.muted) return false;
-    if (hasSolo && !t.solo) return false;
-    return true;
-  });
+function createExportSurface(width: number, height: number, alpha: boolean) {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d', {alpha});
+    if (ctx) return {canvas, ctx, offscreen: true as const};
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', {alpha});
+  if (!ctx) throw new Error('2D canvas rendering context unavailable.');
+  return {canvas, ctx, offscreen: false as const};
+}
 
-  if (audioClips.length === 0) return null;
+async function canvasToBlob(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+  type: string
+): Promise<Blob> {
+  if ('convertToBlob' in canvas) {
+    return canvas.convertToBlob({type});
+  }
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type));
+  if (!blob) throw new Error('Failed to encode canvas output.');
+  return blob;
+}
 
-  const totalSamples = Math.ceil((project.durationMs / 1000) * sampleRate);
-  const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
-  const assetMap = new Map(assets.map((a) => [a.id, a]));
+async function readCanvasPixels(
+  ctx: DrawCtx,
+  width: number,
+  height: number
+): Promise<ImageData> {
+  return ctx.getImageData(0, 0, width, height);
+}
 
-  for (const clip of audioClips) {
-    const asset = assetMap.get(clip.assetId!);
-    if (!asset?.srcUrl) continue;
+let gifWorker: Worker | null = null;
+let gifWorkerJob = 0;
+
+function getGifWorker(): Worker | null {
+  if (typeof Worker === 'undefined') return null;
+  if (!gifWorker) {
     try {
-      const res = await fetch(asset.srcUrl);
-      const arr = await res.arrayBuffer();
-      const decoded = await offline.decodeAudioData(arr);
-
-      const src = offline.createBufferSource();
-      src.buffer = decoded;
-      const gain = offline.createGain();
-      const initState = interpolateClipState(clip, clip.startTimeMs);
-      gain.gain.setValueAtTime(initState.volume, clip.startTimeMs / 1000);
-
-      const sortedKf = [...clip.keyframes]
-        .filter((k) => k.values.volume !== undefined)
-        .sort((a, b) => a.timeMs - b.timeMs);
-      for (const kf of sortedKf) {
-        gain.gain.linearRampToValueAtTime(
-          kf.values.volume ?? 1,
-          (clip.startTimeMs + kf.timeMs) / 1000
-        );
-      }
-
-      src.connect(gain);
-      gain.connect(offline.destination);
-      src.start(
-        clip.startTimeMs / 1000,
-        clip.inPointMs / 1000,
-        clip.durationMs / 1000
-      );
+      gifWorker = new Worker(new URL('./gifEncodeWorker.ts', import.meta.url), {type: 'module'});
     } catch {
-      // Skip unreadable audio clip
+      gifWorker = null;
     }
   }
+  return gifWorker;
+}
 
-  return offline.startRendering();
+async function encodeGifFrame(
+  pixels: ImageData,
+  format: 'rgba4444' | 'rgb565'
+): Promise<{palette: number[][]; index: Uint8Array}> {
+  const worker = getGifWorker();
+  if (worker) {
+    try {
+      const id = ++gifWorkerJob;
+      const result = await new Promise<{palette: number[][]; index: Uint8Array}>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          reject(new Error('GIF worker timed out'));
+        }, 8000);
+        const onMessage = (event: MessageEvent<{id: number; palette: number[][]; index: Uint8Array}>) => {
+          if (event.data.id !== id) return;
+          window.clearTimeout(timer);
+          worker.removeEventListener('message', onMessage);
+          resolve(event.data);
+        };
+        worker.addEventListener('message', onMessage);
+        worker.addEventListener(
+          'error',
+          () => {
+            window.clearTimeout(timer);
+            reject(new Error('GIF worker failed'));
+          },
+          {once: true}
+        );
+        const copy = pixels.data.slice().buffer;
+        worker.postMessage(
+          {id, width: pixels.width, height: pixels.height, format, pixels: copy},
+          [copy]
+        );
+      });
+      return result;
+    } catch {
+      gifWorker?.terminate();
+      gifWorker = null;
+    }
+  }
+  const palette = quantize(pixels.data, 256, {format});
+  const index = applyPalette(pixels.data, palette, format);
+  return {palette, index};
+}
+
+async function mixFallbackAudioTrack(
+  project: Project,
+  assets: AssetRecord[]
+): Promise<MediaStreamTrack | null> {
+  const mixed = await mixProjectAudioOffline(project, assets, 48000);
+  if (!mixed) return null;
+  const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
+  if (!AudioCtx) return null;
+  const ctx = new AudioCtx();
+  const dest = ctx.createMediaStreamDestination();
+  const source = ctx.createBufferSource();
+  source.buffer = mixed;
+  source.connect(dest);
+  source.start();
+  return dest.stream.getAudioTracks()[0] ?? null;
 }
 
 export async function runStudioExport(
@@ -358,10 +427,11 @@ export async function runStudioExport(
   onProgress: (progress: ExportProgress) => void
 ): Promise<ExportProgress> {
   const startTime = performance.now();
-  const safeBaseName = project.name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_|_$/g, '') || 'celframe_export';
+  const safeBaseName =
+    project.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '') || 'celframe_export';
 
   try {
     onProgress({
@@ -381,33 +451,19 @@ export async function runStudioExport(
       project.clips.map((c) => c.assetId).filter((id): id is string => Boolean(id))
     );
     for (const asset of assets) {
-      if (!neededAssetIds.has(asset.id)) continue;
+      if (!neededAssetIds.has(asset.id) || asset.missing) continue;
       if (asset.kind === 'image' || asset.kind === 'gif' || asset.kind === 'svg' || asset.kind === 'video') {
         const loaded = await loadVisualAsset(asset);
         if (loaded) mediaCache.set(asset.id, loaded);
       }
     }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = options.width;
-    canvas.height = options.height;
-    const ctx = canvas.getContext('2d', {alpha: options.alphaChannel});
-    if (!ctx) throw new Error('2D canvas rendering context unavailable.');
+    const surface = createExportSurface(options.width, options.height, options.alphaChannel);
+    const {canvas, ctx} = surface;
 
-    // 1. Single PNG Frame Snapshot
     if (options.format === 'png-frame') {
-      await renderStageFrame(
-        ctx,
-        project,
-        mediaCache,
-        currentPlayheadMs,
-        options.width,
-        options.height
-      );
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, 'image/png')
-      );
-      if (!blob) throw new Error('Failed to encode PNG frame.');
+      await renderStageFrame(ctx, project, mediaCache, currentPlayheadMs, options.width, options.height);
+      const blob = await canvasToBlob(canvas, 'image/png');
       const url = URL.createObjectURL(blob);
       const done: ExportProgress = {
         status: 'complete',
@@ -420,6 +476,7 @@ export async function runStudioExport(
         outputBytes: blob.size,
         elapsedMs: Math.round(performance.now() - startTime),
       };
+      triggerBrowserDownload(url, done.outputFilename!);
       onProgress(done);
       return done;
     }
@@ -427,17 +484,14 @@ export async function runStudioExport(
     const totalFrames = Math.max(1, Math.round((project.durationMs / 1000) * options.fps));
     const frameDurationMs = 1000 / options.fps;
 
-    // 2. Animated GIF Export via gifenc
     if (options.format === 'gif') {
       const gif = GIFEncoder();
+      const format = options.alphaChannel ? 'rgba4444' : 'rgb565';
       for (let frame = 0; frame < totalFrames; frame++) {
         const tMs = frame * frameDurationMs;
         await renderStageFrame(ctx, project, mediaCache, tMs, options.width, options.height);
-        const imageData = ctx.getImageData(0, 0, options.width, options.height);
-        const palette = quantize(imageData.data, 256, {
-          format: options.alphaChannel ? 'rgba4444' : 'rgb565',
-        });
-        const index = applyPalette(imageData.data, palette, options.alphaChannel ? 'rgba4444' : 'rgb565');
+        const imageData = await readCanvasPixels(ctx, options.width, options.height);
+        const {palette, index} = await encodeGifFrame(imageData, format);
         gif.writeFrame(index, options.width, options.height, {
           palette,
           delay: Math.round(frameDurationMs),
@@ -451,7 +505,7 @@ export async function runStudioExport(
           percent: Math.round(((frame + 1) / totalFrames) * 95),
           message: `Encoding GIF frame ${frame + 1} / ${totalFrames}`,
         });
-        if (frame % 4 === 0) await new Promise((r) => setTimeout(r, 0));
+        await yieldToMainThread();
       }
 
       gif.finish();
@@ -469,14 +523,14 @@ export async function runStudioExport(
         outputBytes: blob.size,
         elapsedMs: Math.round(performance.now() - startTime),
       };
+      triggerBrowserDownload(url, done.outputFilename!);
       onProgress(done);
       return done;
     }
 
-    // 3. WebM Export via WebCodecs (VideoEncoder + AudioEncoder + webm-muxer)
-    const hasWebCodecs = typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+    const codecs = detectWebCodecsSupport();
 
-    if (hasWebCodecs) {
+    if (codecs.video) {
       let chosenCodec: 'vp09.00.10.08' | 'vp8' = 'vp09.00.10.08';
       const vp9Check = await VideoEncoder.isConfigSupported({
         codec: 'vp09.00.10.08',
@@ -491,7 +545,7 @@ export async function runStudioExport(
 
       let audioBuffer: AudioBuffer | null = null;
       let canEncodeOpus = false;
-      if (options.includeAudio && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
+      if (options.includeAudio && codecs.audio) {
         audioBuffer = await mixProjectAudioOffline(project, assets, 48000);
         if (audioBuffer) {
           const opusCheck = await AudioEncoder.isConfigSupported({
@@ -562,9 +616,7 @@ export async function runStudioExport(
           message: `Encoding ${chosenCodec === 'vp09.00.10.08' ? 'VP9' : 'VP8'} frame ${frame + 1} / ${totalFrames}`,
         });
 
-        if (frame % 3 === 0) {
-          await new Promise((r) => setTimeout(r, 0));
-        }
+        await yieldToMainThread();
       }
 
       await videoEncoder.flush();
@@ -594,7 +646,7 @@ export async function runStudioExport(
 
         const ch0 = audioBuffer.getChannelData(0);
         const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-        const chunkFrames = 960 * 10; // 200ms chunks at 48kHz
+        const chunkFrames = 960 * 10;
         for (let offset = 0; offset < audioBuffer.length; offset += chunkFrames) {
           const count = Math.min(chunkFrames, audioBuffer.length - offset);
           const planar = new Float32Array(count * 2);
@@ -628,16 +680,51 @@ export async function runStudioExport(
         outputFilename: `${safeBaseName}.webm`,
         outputBytes: blob.size,
         elapsedMs: Math.round(performance.now() - startTime),
+        audioIncluded: canEncodeOpus,
       };
+      triggerBrowserDownload(url, done.outputFilename!);
       onProgress(done);
       return done;
     }
 
-    // Fallback: MediaRecorder canvas stream if WebCodecs is unavailable
-    const stream = canvas.captureStream(options.fps);
-    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-      ? 'video/webm;codecs=vp9'
-      : 'video/webm';
+    if (!options.allowSilentFallback) {
+      const blocked: ExportProgress = {
+        status: 'error',
+        currentFrame: 0,
+        totalFrames: 0,
+        percent: 0,
+        message:
+          'WebCodecs is unavailable. Confirm the MediaRecorder fallback to continue; audio is included only when the browser can capture a mixed audio track.',
+        usedFallback: true,
+      };
+      onProgress(blocked);
+      return blocked;
+    }
+
+    const recordCanvas =
+      canvas instanceof HTMLCanvasElement ? canvas : document.createElement('canvas');
+    if (!(canvas instanceof HTMLCanvasElement)) {
+      recordCanvas.width = options.width;
+      recordCanvas.height = options.height;
+    }
+    const recordCtx = recordCanvas.getContext('2d', {alpha: options.alphaChannel});
+    if (!recordCtx) throw new Error('Fallback canvas context unavailable.');
+
+    const stream = recordCanvas.captureStream(options.fps);
+    let audioIncluded = false;
+    if (options.includeAudio) {
+      const audioTrack = await mixFallbackAudioTrack(project, assets);
+      if (audioTrack) {
+        stream.addTrack(audioTrack);
+        audioIncluded = true;
+      }
+    }
+
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+      ? 'video/webm;codecs=vp9,opus'
+      : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
     const recorder = new MediaRecorder(stream, {
       mimeType,
       videoBitsPerSecond: options.videoBitrateKbps * 1000,
@@ -653,13 +740,19 @@ export async function runStudioExport(
 
     recorder.start();
     for (let frame = 0; frame < totalFrames; frame++) {
-      await renderStageFrame(ctx, project, mediaCache, frame * frameDurationMs, options.width, options.height);
+      if (canvas instanceof HTMLCanvasElement) {
+        await renderStageFrame(recordCtx, project, mediaCache, frame * frameDurationMs, options.width, options.height);
+      } else {
+        await renderStageFrame(ctx, project, mediaCache, frame * frameDurationMs, options.width, options.height);
+        recordCtx.clearRect(0, 0, options.width, options.height);
+        recordCtx.drawImage(canvas, 0, 0);
+      }
       onProgress({
         status: 'rendering',
         currentFrame: frame + 1,
         totalFrames,
         percent: Math.round(((frame + 1) / totalFrames) * 95),
-        message: `Recording frame ${frame + 1} / ${totalFrames}`,
+        message: `Recording frame ${frame + 1} / ${totalFrames}${audioIncluded ? ' with mixed audio' : ' (video only)'}`,
       });
       await new Promise((r) => setTimeout(r, frameDurationMs));
     }
@@ -671,12 +764,17 @@ export async function runStudioExport(
       currentFrame: totalFrames,
       totalFrames,
       percent: 100,
-      message: 'WebM export complete (MediaRecorder fallback).',
+      message: audioIncluded
+        ? 'WebM export complete (MediaRecorder fallback with mixed audio).'
+        : 'WebM export complete (MediaRecorder fallback, video only).',
       outputUrl: url,
       outputFilename: `${safeBaseName}.webm`,
       outputBytes: blob.size,
       elapsedMs: Math.round(performance.now() - startTime),
+      usedFallback: true,
+      audioIncluded,
     };
+    triggerBrowserDownload(url, done.outputFilename!);
     onProgress(done);
     return done;
   } catch (err) {

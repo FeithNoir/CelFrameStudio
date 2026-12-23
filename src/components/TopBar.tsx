@@ -15,7 +15,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   return (
     <header
-      className="flex items-center justify-between gap-8 px-5 py-3 border-b shrink-0"
+      className="flex items-center justify-between gap-3 sm:gap-8 px-3 sm:px-5 py-2.5 sm:py-3 border-b shrink-0"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-hairline)',
@@ -96,7 +96,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={() => onOpenModal('export')}
-          className="px-4 py-2 text-xs font-semibold text-white rounded-md cursor-pointer whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2"
+          className="px-4 py-2 min-h-11 text-xs font-semibold text-white rounded-md cursor-pointer whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2"
           style={{backgroundColor: 'var(--accent-primary)'}}
         >
           Export Video

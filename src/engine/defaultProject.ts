@@ -346,6 +346,8 @@ export function createStarterAnimeProject(): Project {
         cssPreset: 'none',
         cssPresetDurationMs: 300,
         blendMode: 'normal',
+        fadeInMs: 40,
+        fadeOutMs: 80,
       },
       {
         id: 'clip_audio_bgm',
@@ -366,6 +368,10 @@ export function createStarterAnimeProject(): Project {
         cssPreset: 'none',
         cssPresetDurationMs: 300,
         blendMode: 'normal',
+        loopToSequenceEnd: true,
+        fadeInMs: 180,
+        fadeOutMs: 420,
+        loopCrossfadeMs: 80,
       },
     ],
   };

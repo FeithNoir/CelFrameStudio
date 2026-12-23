@@ -6,9 +6,11 @@ import type {
   Clip,
   CssAnimationPreset,
   EasingKind,
+  FramingPreset,
   Project,
   SubtitleStyle,
 } from '../types/studio';
+import {computeFramingTransform, defaultNameplate, FRAMING_PRESET_LABELS} from '../engine/framing';
 import {interpolateClipState, upsertKeyframe} from '../engine/keyframeMath';
 
 import type {ActiveModalKind} from './TopBar';
@@ -360,6 +362,80 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               aria-label="Audio volume"
               className="w-full accent-[#FF6B35] cursor-pointer"
             />
+            <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+              <span>Loop to sequence end</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedClip.loopToSequenceEnd)}
+                onChange={(e) =>
+                  onUpdateClip(selectedClip.id, {
+                    loopToSequenceEnd: e.target.checked,
+                    durationMs: e.target.checked
+                      ? Math.max(selectedClip.durationMs, project.durationMs - selectedClip.startTimeMs)
+                      : selectedClip.durationMs,
+                  })
+                }
+                className="accent-[#FF6B35] w-4 h-4"
+              />
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="flex flex-col gap-1 text-[11px]" style={{color: 'var(--text-muted)'}}>
+                <span>Fade In (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={20}
+                  value={selectedClip.fadeInMs ?? 0}
+                  onChange={(e) =>
+                    onUpdateClip(selectedClip.id, {fadeInMs: Math.max(0, Number(e.target.value))})
+                  }
+                  className="px-2 py-1.5 rounded border text-xs font-mono-tabular outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px]" style={{color: 'var(--text-muted)'}}>
+                <span>Fade Out (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={20}
+                  value={selectedClip.fadeOutMs ?? 0}
+                  onChange={(e) =>
+                    onUpdateClip(selectedClip.id, {fadeOutMs: Math.max(0, Number(e.target.value))})
+                  }
+                  className="px-2 py-1.5 rounded border text-xs font-mono-tabular outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px]" style={{color: 'var(--text-muted)'}}>
+                <span>Crossfade (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={selectedClip.loopCrossfadeMs ?? 0}
+                  onChange={(e) =>
+                    onUpdateClip(selectedClip.id, {
+                      loopCrossfadeMs: Math.max(0, Number(e.target.value)),
+                    })
+                  }
+                  className="px-2 py-1.5 rounded border text-xs font-mono-tabular outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </label>
+            </div>
           </div>
         ) : (
           <>
@@ -501,6 +577,124 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </label>
               </div>
             </div>
+
+            {(selectedClip.kind === 'image' || selectedClip.kind === 'gif') && (
+              <div
+                className="flex flex-col gap-2.5 pt-3 border-t"
+                style={{borderColor: 'var(--border-hairline)'}}
+              >
+                <span className="text-xs font-semibold" style={{color: 'var(--text-primary)'}}>
+                  Character Framing
+                </span>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {(Object.keys(FRAMING_PRESET_LABELS) as FramingPreset[]).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        const asset = assets.find((a) => a.id === selectedClip.assetId);
+                        onUpdateClip(selectedClip.id, {
+                          framingPreset: preset,
+                          baseTransform: computeFramingTransform(
+                            preset,
+                            project,
+                            asset,
+                            selectedClip.baseTransform
+                          ),
+                        });
+                      }}
+                      className="px-2.5 py-1.5 min-h-11 rounded border text-[11px] font-medium text-left cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          selectedClip.framingPreset === preset
+                            ? 'var(--bg-well)'
+                            : 'var(--bg-canvas)',
+                        borderColor:
+                          selectedClip.framingPreset === preset
+                            ? 'var(--accent-primary)'
+                            : 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {FRAMING_PRESET_LABELS[preset]}
+                    </button>
+                  ))}
+                </div>
+                <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+                  <span>Lower-third nameplate</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedClip.nameplate?.enabled)}
+                    onChange={(e) =>
+                      onUpdateClip(selectedClip.id, {
+                        nameplate: {
+                          ...defaultNameplate(selectedClip),
+                          enabled: e.target.checked,
+                        },
+                      })
+                    }
+                    className="accent-[#FF6B35] w-4 h-4"
+                  />
+                </label>
+                {selectedClip.nameplate?.enabled && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={selectedClip.nameplate.title}
+                      onChange={(e) =>
+                        onUpdateClip(selectedClip.id, {
+                          nameplate: {...selectedClip.nameplate!, title: e.target.value},
+                        })
+                      }
+                      aria-label="Nameplate title"
+                      className="px-2 py-1.5 rounded border text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <input
+                      type="text"
+                      value={selectedClip.nameplate.role}
+                      onChange={(e) =>
+                        onUpdateClip(selectedClip.id, {
+                          nameplate: {...selectedClip.nameplate!, role: e.target.value},
+                        })
+                      }
+                      aria-label="Nameplate role"
+                      className="px-2 py-1.5 rounded border text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <select
+                      value={selectedClip.nameplate.side}
+                      onChange={(e) =>
+                        onUpdateClip(selectedClip.id, {
+                          nameplate: {
+                            ...selectedClip.nameplate!,
+                            side: e.target.value as 'left' | 'right',
+                          },
+                        })
+                      }
+                      aria-label="Nameplate side"
+                      className="col-span-2 px-2 py-1.5 rounded border text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value="left">Left lower third</option>
+                      <option value="right">Right lower third</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* CSS Animation Preset */}
             <div

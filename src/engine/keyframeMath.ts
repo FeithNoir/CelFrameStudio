@@ -182,6 +182,22 @@ export function formatShortSeconds(ms: number): string {
   return `${s.toFixed(1)}s`;
 }
 
+export function formatSequenceDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+  if (minutes > 0) {
+    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  }
+  return `${seconds}s`;
+}
+
+export const SEQUENCE_DURATION_PRESETS = [10000, 30000, 60000, 300000, 1800000] as const;
+
 export interface ParsedSubtitleCue {
   startTimeMs: number;
   endTimeMs: number;

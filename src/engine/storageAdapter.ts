@@ -1,10 +1,14 @@
 import {z} from 'zod';
 import type {
   AssetRecord,
+  BundleExportMode,
+  OversizedAssetInfo,
   PortableProjectBundle,
   Project,
   StorageBackendKind,
 } from '../types/studio';
+import {EMBED_ASSET_THRESHOLD_BYTES} from '../types/studio';
+import {createZipArchive, readZipArchive} from './zipArchive';
 
 const DB_NAME = 'celframe_studio_v1';
 const DB_VERSION = 1;
@@ -50,6 +54,13 @@ const SubtitleStyleSchema = z.object({
   lineHeight: z.number(),
 });
 
+const NameplateSchema = z.object({
+  enabled: z.boolean(),
+  title: z.string(),
+  role: z.string(),
+  side: z.enum(['left', 'right']),
+});
+
 const ClipSchema = z.object({
   id: z.string(),
   trackId: z.string(),
@@ -77,6 +88,15 @@ const ClipSchema = z.object({
   subtitle: SubtitleStyleSchema.optional(),
   htmlContent: z.string().optional(),
   cssFilterCustom: z.string().optional(),
+  loopToSequenceEnd: z.boolean().optional(),
+  loopCount: z.number().int().min(0).optional(),
+  fadeInMs: z.number().min(0).optional(),
+  fadeOutMs: z.number().min(0).optional(),
+  loopCrossfadeMs: z.number().min(0).optional(),
+  framingPreset: z
+    .enum(['full-body-center', 'half-body-left', 'half-body-center', 'half-body-right', 'bust-bottom'])
+    .optional(),
+  nameplate: NameplateSchema.optional(),
 });
 
 const TrackSchema = z.object({
@@ -105,7 +125,7 @@ export const ProjectSchema = z.object({
 });
 
 export const PortableBundleSchema = z.object({
-  schemaVersion: z.literal('1.0.0'),
+  schemaVersion: z.union([z.literal('1.0.0'), z.literal('1.1.0')]),
   exportedAt: z.string(),
   project: ProjectSchema,
   assets: z.array(
@@ -122,11 +142,23 @@ export const PortableBundleSchema = z.object({
       waveformPeaks: z.array(z.number()).optional(),
       fontFamily: z.string().optional(),
       isBuiltIn: z.boolean().optional(),
+      missing: z.boolean().optional(),
       createdAt: z.number(),
       embeddedDataUrl: z.string().optional(),
       srcUrl: z.string().optional(),
+      archivePath: z.string().optional(),
     })
   ),
+  largeAssetManifest: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        sizeBytes: z.number(),
+        reason: z.enum(['exceeds-inline-threshold', 'external-reference']),
+      })
+    )
+    .optional(),
 });
 
 export interface StorageEngineAdapter {
@@ -138,14 +170,18 @@ export interface StorageEngineAdapter {
   loadAllAssets(): Promise<AssetRecord[]>;
   getAssetBlob(asset: AssetRecord): Promise<Blob | null>;
   deleteAsset(asset: AssetRecord): Promise<void>;
+  listOversizedAssets(assets: AssetRecord[]): OversizedAssetInfo[];
   exportProjectBundle(
     project: Project,
     assets: AssetRecord[],
-    embedSmallAssets: boolean
+    mode: BundleExportMode | boolean
   ): Promise<PortableProjectBundle>;
+  exportProjectZip(project: Project, assets: AssetRecord[]): Promise<Blob>;
   importProjectBundle(
     jsonText: string
   ): Promise<{project: Project; assets: AssetRecord[]}>;
+  importProjectZip(blob: Blob): Promise<{project: Project; assets: AssetRecord[]}>;
+  relinkAsset(asset: AssetRecord, file: Blob, fileName?: string): Promise<AssetRecord>;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -187,6 +223,57 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
 async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   const res = await fetch(dataUrl);
   return res.blob();
+}
+
+function normalizeExportMode(mode: BundleExportMode | boolean): BundleExportMode {
+  if (mode === true) return 'embed-inline';
+  if (mode === false) return 'external-refs';
+  return mode;
+}
+
+async function compressAudioBlob(blob: Blob, mimeType: string): Promise<Blob> {
+  if (!mimeType.startsWith('audio/') && blob.type && !blob.type.startsWith('audio/')) {
+    return blob;
+  }
+  if (typeof MediaRecorder === 'undefined') return blob;
+
+  const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
+  if (!AudioCtx) return blob;
+
+  const ctx = new AudioCtx();
+  try {
+    const decoded = await ctx.decodeAudioData((await blob.arrayBuffer()).slice(0));
+    const dest = ctx.createMediaStreamDestination();
+    const source = ctx.createBufferSource();
+    source.buffer = decoded;
+    source.connect(dest);
+
+    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+    const mime = mimeCandidates.find((candidate) => MediaRecorder.isTypeSupported(candidate));
+    if (!mime) return blob;
+
+    const recorder = new MediaRecorder(dest.stream, {mimeType: mime, audioBitsPerSecond: 128000});
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    const stopped = new Promise<Blob>((resolve) => {
+      recorder.onstop = () => resolve(new Blob(chunks, {type: mime}));
+    });
+    recorder.start();
+    source.start();
+    await new Promise((resolve) => {
+      source.onended = resolve;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    recorder.stop();
+    const compressed = await stopped;
+    return compressed.size > 0 && compressed.size < blob.size ? compressed : blob;
+  } catch {
+    return blob;
+  } finally {
+    await ctx.close();
+  }
 }
 
 export class WebStorageEngine implements StorageEngineAdapter {
@@ -233,8 +320,10 @@ export class WebStorageEngine implements StorageEngineAdapter {
     const db = await this.ensureDb();
     let opfsPath = asset.opfsPath;
     let srcUrl = asset.srcUrl;
+    let missing = Boolean(asset.missing);
 
     if (blob) {
+      missing = false;
       const safeFileName = `${asset.id}_${asset.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
       if (this.opfsDir) {
         try {
@@ -244,7 +333,6 @@ export class WebStorageEngine implements StorageEngineAdapter {
           await writable.close();
           opfsPath = safeFileName;
         } catch {
-          // Fallback to IndexedDB blob store
           const btx = db.transaction(STORE_BLOBS, 'readwrite');
           await idbReq(btx.objectStore(STORE_BLOBS).put({id: asset.id, blob}));
         }
@@ -253,19 +341,21 @@ export class WebStorageEngine implements StorageEngineAdapter {
         await idbReq(btx.objectStore(STORE_BLOBS).put({id: asset.id, blob}));
       }
       srcUrl = URL.createObjectURL(blob);
+    } else if (!asset.isBuiltIn && !asset.srcUrl) {
+      missing = true;
     }
 
     const storedRecord: AssetRecord = {
       ...asset,
       opfsPath,
-      // Do not persist ephemeral blob: URLs across sessions; store metadata only
+      missing,
       srcUrl: asset.isBuiltIn ? asset.srcUrl : undefined,
     };
 
     const tx = db.transaction(STORE_ASSETS, 'readwrite');
     await idbReq(tx.objectStore(STORE_ASSETS).put(storedRecord));
 
-    return {...storedRecord, srcUrl};
+    return {...storedRecord, srcUrl: missing ? undefined : srcUrl};
   }
 
   async loadAllAssets(): Promise<AssetRecord[]> {
@@ -276,12 +366,13 @@ export class WebStorageEngine implements StorageEngineAdapter {
 
     for (const rec of records) {
       if (rec.isBuiltIn && rec.srcUrl) {
-        hydrated.push(rec);
+        hydrated.push({...rec, missing: false});
         continue;
       }
       const blob = await this.getAssetBlob(rec);
       hydrated.push({
         ...rec,
+        missing: !blob && !rec.srcUrl,
         srcUrl: blob ? URL.createObjectURL(blob) : rec.srcUrl,
       });
     }
@@ -329,35 +420,119 @@ export class WebStorageEngine implements StorageEngineAdapter {
     tx.objectStore(STORE_BLOBS).delete(asset.id);
   }
 
+  listOversizedAssets(assets: AssetRecord[]): OversizedAssetInfo[] {
+    return assets
+      .filter((asset) => !asset.isBuiltIn && asset.sizeBytes > EMBED_ASSET_THRESHOLD_BYTES)
+      .map((asset) => ({
+        id: asset.id,
+        name: asset.name,
+        sizeBytes: asset.sizeBytes,
+        kind: asset.kind,
+      }));
+  }
+
   async exportProjectBundle(
     project: Project,
     assets: AssetRecord[],
-    embedSmallAssets: boolean
+    mode: BundleExportMode | boolean
   ): Promise<PortableProjectBundle> {
+    const exportMode = normalizeExportMode(mode);
     const serializedAssets: PortableProjectBundle['assets'] = [];
+    const largeAssetManifest: NonNullable<PortableProjectBundle['largeAssetManifest']> = [];
 
     for (const asset of assets) {
       const {srcUrl, ...rest} = asset;
-      let embeddedDataUrl: string | undefined;
-      if (embedSmallAssets && asset.sizeBytes <= 4 * 1024 * 1024) {
-        const blob = await this.getAssetBlob(asset);
-        if (blob) {
-          embeddedDataUrl = await blobToDataUrl(blob);
+      let workingBlob = await this.getAssetBlob(asset);
+      let workingAsset = rest;
+
+      if (exportMode === 'compress-audio' && workingBlob && asset.kind === 'audio') {
+        const compressed = await compressAudioBlob(workingBlob, asset.mimeType);
+        if (compressed !== workingBlob) {
+          workingBlob = compressed;
+          workingAsset = {
+            ...rest,
+            mimeType: compressed.type || 'audio/webm',
+            sizeBytes: compressed.size,
+            name: asset.name.replace(/\.[^.]+$/, '.webm'),
+          };
         }
       }
+
+      let embeddedDataUrl: string | undefined;
+      const canEmbed =
+        (exportMode === 'embed-inline' || exportMode === 'compress-audio') &&
+        workingAsset.sizeBytes <= EMBED_ASSET_THRESHOLD_BYTES;
+
+      if (canEmbed && workingBlob) {
+        embeddedDataUrl = await blobToDataUrl(workingBlob);
+      } else if (
+        (exportMode === 'embed-inline' || exportMode === 'compress-audio') &&
+        workingAsset.sizeBytes > EMBED_ASSET_THRESHOLD_BYTES
+      ) {
+        largeAssetManifest.push({
+          id: asset.id,
+          name: workingAsset.name,
+          sizeBytes: workingAsset.sizeBytes,
+          reason: 'exceeds-inline-threshold',
+        });
+      } else if (exportMode === 'external-refs') {
+        largeAssetManifest.push({
+          id: asset.id,
+          name: workingAsset.name,
+          sizeBytes: workingAsset.sizeBytes,
+          reason: 'external-reference',
+        });
+      }
+
       serializedAssets.push({
-        ...rest,
+        ...workingAsset,
         srcUrl: asset.isBuiltIn ? srcUrl : undefined,
         embeddedDataUrl,
+        missing: !embeddedDataUrl && !asset.isBuiltIn,
       });
     }
 
     return {
-      schemaVersion: '1.0.0',
+      schemaVersion: '1.1.0',
+      exportedAt: new Date().toISOString(),
+      project,
+      assets: serializedAssets,
+      largeAssetManifest: largeAssetManifest.length > 0 ? largeAssetManifest : undefined,
+    };
+  }
+
+  async exportProjectZip(project: Project, assets: AssetRecord[]): Promise<Blob> {
+    const serializedAssets: PortableProjectBundle['assets'] = [];
+    const zipEntries: Array<{path: string; data: Uint8Array}> = [];
+
+    for (const asset of assets) {
+      const {srcUrl, ...rest} = asset;
+      const blob = await this.getAssetBlob(asset);
+      const archivePath = blob
+        ? `assets/${asset.id}_${asset.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
+        : undefined;
+      if (blob && archivePath) {
+        zipEntries.push({path: archivePath, data: new Uint8Array(await blob.arrayBuffer())});
+      }
+      serializedAssets.push({
+        ...rest,
+        srcUrl: asset.isBuiltIn ? srcUrl : undefined,
+        archivePath,
+        missing: !blob && !asset.isBuiltIn,
+      });
+    }
+
+    const bundle: PortableProjectBundle = {
+      schemaVersion: '1.1.0',
       exportedAt: new Date().toISOString(),
       project,
       assets: serializedAssets,
     };
+    zipEntries.unshift({
+      path: 'project.celframe.json',
+      data: new TextEncoder().encode(JSON.stringify(bundle, null, 2)),
+    });
+    return createZipArchive(zipEntries);
   }
 
   async importProjectBundle(
@@ -368,17 +543,71 @@ export class WebStorageEngine implements StorageEngineAdapter {
 
     const restoredAssets: AssetRecord[] = [];
     for (const item of parsed.assets) {
-      const {embeddedDataUrl, ...meta} = item;
+      const {embeddedDataUrl, archivePath: _archivePath, ...meta} = item;
       let blob: Blob | undefined;
       if (embeddedDataUrl && embeddedDataUrl.startsWith('data:')) {
         blob = await dataUrlToBlob(embeddedDataUrl);
       }
-      const saved = await this.saveAsset(meta, blob);
+      const saved = await this.saveAsset(
+        {
+          ...meta,
+          missing: !blob && !meta.isBuiltIn && !meta.srcUrl,
+        },
+        blob
+      );
       restoredAssets.push(saved);
     }
 
     await this.saveProject(parsed.project);
     return {project: parsed.project, assets: restoredAssets};
+  }
+
+  async importProjectZip(blob: Blob): Promise<{project: Project; assets: AssetRecord[]}> {
+    const entries = await readZipArchive(blob);
+    const manifest = entries.find((entry) => entry.path.endsWith('.celframe.json') || entry.path.endsWith('.json'));
+    if (!manifest) {
+      throw new Error('ZIP archive is missing project.celframe.json.');
+    }
+    const parsed = PortableBundleSchema.parse(JSON.parse(new TextDecoder().decode(manifest.data)));
+    const byPath = new Map(entries.map((entry) => [entry.path, entry.data]));
+
+    const restoredAssets: AssetRecord[] = [];
+    for (const item of parsed.assets) {
+      const {embeddedDataUrl, archivePath, ...meta} = item;
+      let assetBlob: Blob | undefined;
+      if (archivePath && byPath.has(archivePath)) {
+        const bytes = byPath.get(archivePath)!;
+        assetBlob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+          type: meta.mimeType,
+        });
+      } else if (embeddedDataUrl && embeddedDataUrl.startsWith('data:')) {
+        assetBlob = await dataUrlToBlob(embeddedDataUrl);
+      }
+      const saved = await this.saveAsset(
+        {
+          ...meta,
+          missing: !assetBlob && !meta.isBuiltIn && !meta.srcUrl,
+        },
+        assetBlob
+      );
+      restoredAssets.push(saved);
+    }
+
+    await this.saveProject(parsed.project);
+    return {project: parsed.project, assets: restoredAssets};
+  }
+
+  async relinkAsset(asset: AssetRecord, file: Blob, fileName?: string): Promise<AssetRecord> {
+    return this.saveAsset(
+      {
+        ...asset,
+        name: fileName || asset.name,
+        sizeBytes: file.size,
+        mimeType: file.type || asset.mimeType,
+        missing: false,
+      },
+      file
+    );
   }
 }
 

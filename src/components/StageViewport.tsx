@@ -13,6 +13,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import type {AssetRecord, Clip, Project, ThemeMode} from '../types/studio';
+import {nameplateBox} from '../engine/framing';
 import {formatTimecode, interpolateClipState} from '../engine/keyframeMath';
 import {sanitizeHtmlOverlay} from '../engine/security';
 
@@ -372,7 +373,23 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                     />
                   )}
 
-                  {(clip.kind === 'image' || clip.kind === 'gif') && asset?.srcUrl && (
+                  {(clip.kind === 'image' || clip.kind === 'gif' || clip.kind === 'video') &&
+                    asset?.missing && (
+                      <div
+                        className="flex items-center justify-center px-6 py-4 rounded border text-sm font-semibold"
+                        style={{
+                          minWidth: '240px',
+                          minHeight: '80px',
+                          borderColor: '#FF6B35',
+                          color: '#FF6B35',
+                          backgroundColor: 'rgba(16,18,22,0.72)',
+                        }}
+                      >
+                        Missing Asset
+                      </div>
+                    )}
+
+                  {(clip.kind === 'image' || clip.kind === 'gif') && asset?.srcUrl && !asset.missing && (
                     <img
                       src={asset.srcUrl}
                       alt={clip.name}
@@ -406,7 +423,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                     />
                   )}
 
-                  {clip.kind === 'video' && asset?.srcUrl && (
+                  {clip.kind === 'video' && asset?.srcUrl && !asset.missing && (
                     <StageVideoLayer
                       srcUrl={asset.srcUrl}
                       clip={clip}
@@ -416,6 +433,31 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                       height={project.height}
                     />
                   )}
+                </div>
+              );
+            })}
+
+            {activeVisualClips.map((clip) => {
+              if (!clip.nameplate?.enabled || !clip.nameplate.title) return null;
+              const box = nameplateBox(project, clip.nameplate);
+              return (
+                <div
+                  key={`${clip.id}_nameplate`}
+                  className="absolute pointer-events-none"
+                  style={{
+                    left: `${box.x}px`,
+                    top: `${box.y}px`,
+                    width: `${box.width}px`,
+                    minHeight: `${box.height}px`,
+                    backgroundColor: 'rgba(16, 18, 22, 0.82)',
+                    color: '#F4F3EF',
+                    padding: '12px 16px 12px 20px',
+                    borderLeft: '6px solid #FF6B35',
+                    borderRadius: '10px',
+                  }}
+                >
+                  <div style={{fontWeight: 700, fontSize: '28px'}}>{clip.nameplate.title}</div>
+                  <div style={{fontSize: '18px', color: '#C8CCD4'}}>{clip.nameplate.role}</div>
                 </div>
               );
             })}
@@ -484,7 +526,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             onClick={() => onSeek(0)}
             title="Jump to start"
             aria-label="Jump to start"
-            className="p-2 rounded border cursor-pointer"
+            className="p-2 min-h-11 min-w-11 rounded border cursor-pointer"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-hairline)',
@@ -498,7 +540,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             onClick={() => onSeek(Math.max(0, currentTimeMs - frameStepMs))}
             title="Step back 1 frame"
             aria-label="Step back 1 frame"
-            className="p-2 rounded border cursor-pointer"
+            className="p-2 min-h-11 min-w-11 rounded border cursor-pointer"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-hairline)',
@@ -512,7 +554,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             onClick={onTogglePlay}
             title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="flex items-center gap-1.5 px-4 py-2 rounded text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-4 py-2 min-h-11 rounded text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
             style={{backgroundColor: 'var(--accent-primary)'}}
           >
             {isPlaying ? (
@@ -529,7 +571,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             }
             title="Step forward 1 frame"
             aria-label="Step forward 1 frame"
-            className="p-2 rounded border cursor-pointer"
+            className="p-2 min-h-11 min-w-11 rounded border cursor-pointer"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-hairline)',

@@ -1,7 +1,10 @@
 {
-  "name": "react-example",
+  "name": "celframe-studio",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.1.0",
+  "license": "MIT",
+  "author": "FeithNoir",
+  "description": "Local-first layer-based 2D animation and non-linear web video studio.",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",

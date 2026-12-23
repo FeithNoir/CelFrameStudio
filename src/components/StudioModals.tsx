@@ -1,4 +1,4 @@
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -13,13 +13,16 @@ import {
 } from 'lucide-react';
 import type {
   AssetRecord,
+  BundleExportMode,
   ExportFormat,
   ExportOptions,
   ExportProgress,
+  OversizedAssetInfo,
   Project,
   StorageBackendKind,
 } from '../types/studio';
 import type {ActiveModalKind} from './TopBar';
+import {detectWebCodecsSupport} from '../engine/exporter';
 import {
   MCP_RESOURCES,
   SQLITE_LOCAL_SCHEMA_SQL,
@@ -37,7 +40,10 @@ interface StudioModalsProps {
   onStartExport: (options: ExportOptions) => void;
   onUpdateProject: (project: Project) => void;
   onImportBundleJson: (jsonText: string) => Promise<void>;
-  onExportBundleJson: (embedAssets: boolean) => Promise<void>;
+  onExportBundleJson: (mode: BundleExportMode) => Promise<void>;
+  onExportBundleZip: () => Promise<void>;
+  onImportBundleZip: (blob: Blob) => Promise<void>;
+  oversizedAssets: OversizedAssetInfo[];
   onResetDemoProject: () => Promise<void>;
 }
 
@@ -62,12 +68,14 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   onUpdateProject,
   onImportBundleJson,
   onExportBundleJson,
+  onExportBundleZip,
+  onImportBundleZip,
+  oversizedAssets,
   onResetDemoProject,
 }) => {
   const [format, setFormat] = useState<ExportFormat>('webm');
-  const [resolution, setResolution] = useState<'1920x1080' | '1280x720' | '854x480'>(
-    '1280x720'
-  );
+  const nativeResolution = `${project.width}x${project.height}`;
+  const [resolution, setResolution] = useState<string>(nativeResolution);
   const [fps, setFps] = useState<number>(project.fps);
   const [bitrateKbps, setBitrateKbps] = useState<number>(4500);
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
@@ -78,7 +86,15 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
 
   const [embedSmallAssets, setEmbedSmallAssets] = useState<boolean>(true);
   const [bundleNotice, setBundleNotice] = useState<string | null>(null);
+  const [pendingBundleMode, setPendingBundleMode] = useState<BundleExportMode | null>(null);
+  const [fallbackConfirm, setFallbackConfirm] = useState(false);
   const bundleFileRef = useRef<HTMLInputElement | null>(null);
+  const webCodecs = detectWebCodecsSupport();
+
+  useEffect(() => {
+    setResolution(`${project.width}x${project.height}`);
+    setFps(project.fps);
+  }, [project.width, project.height, project.fps]);
 
   const [selectedResource, setSelectedResource] = useState<string>(
     'studio://project/current'
@@ -93,6 +109,8 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   if (activeModal === 'none') return null;
 
   const [outW, outH] = resolution.split('x').map(Number);
+  const isDraft720 = outW === 1280 && outH === 720 && (project.width !== 1280 || project.height !== 720);
+  const isFullNative = outW === project.width && outH === project.height;
 
   const handleBatchImportSubtitles = () => {
     const res = executeMcpTool(
@@ -203,11 +221,7 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                   <span style={{color: 'var(--text-secondary)'}}>Output Resolution</span>
                   <select
                     value={resolution}
-                    onChange={(e) =>
-                      setResolution(
-                        e.target.value as '1920x1080' | '1280x720' | '854x480'
-                      )
-                    }
+                    onChange={(e) => setResolution(e.target.value)}
                     className="px-3 py-2 rounded border text-xs font-mono-tabular outline-none"
                     style={{
                       backgroundColor: 'var(--bg-canvas)',
@@ -215,8 +229,15 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                       color: 'var(--text-primary)',
                     }}
                   >
-                    <option value="1920x1080">1920×1080 (Full HD)</option>
-                    <option value="1280x720">1280×720 (Fast Render)</option>
+                    <option value={nativeResolution}>
+                      {project.width}×{project.height} (Project Canvas)
+                    </option>
+                    {nativeResolution !== '1920x1080' && (
+                      <option value="1920x1080">1920×1080 (Full HD)</option>
+                    )}
+                    {nativeResolution !== '1280x720' && (
+                      <option value="1280x720">1280×720 (Draft 720p)</option>
+                    )}
                     <option value="854x480">854×480 (GIF / Preview)</option>
                   </select>
                 </label>
@@ -286,6 +307,68 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                 </label>
               </div>
 
+              <div className="flex items-center gap-2 text-xs">
+                <span
+                  className="px-2 py-1 rounded border font-mono-tabular"
+                  style={{
+                    borderColor: 'var(--border-hairline)',
+                    color: isDraft720 ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {isDraft720 ? 'Draft 720p' : isFullNative ? `Full ${project.height}p` : `${outW}×${outH}`}
+                </span>
+                {!webCodecs.video && (
+                  <span style={{color: 'var(--accent-primary)'}}>
+                    WebCodecs unavailable — MediaRecorder fallback requires confirmation.
+                  </span>
+                )}
+              </div>
+
+              {fallbackConfirm && (
+                <div
+                  className="flex flex-col gap-2 p-3.5 rounded border"
+                  style={{
+                    backgroundColor: 'var(--bg-well)',
+                    borderColor: 'var(--accent-primary)',
+                  }}
+                >
+                  <p className="text-xs">
+                    This browser cannot use WebCodecs. The MediaRecorder fallback may omit audio
+                    unless a mixed audio track can be captured. Continue only if you accept that risk.
+                  </p>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFallbackConfirm(false)}
+                      className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                      style={{borderColor: 'var(--border-hairline)'}}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFallbackConfirm(false);
+                        onStartExport({
+                          format,
+                          fps,
+                          width: outW,
+                          height: outH,
+                          videoBitrateKbps: bitrateKbps,
+                          includeAudio,
+                          alphaChannel,
+                          allowSilentFallback: true,
+                        });
+                      }}
+                      className="px-3 py-1.5 rounded text-xs font-semibold text-white cursor-pointer"
+                      style={{backgroundColor: 'var(--accent-primary)'}}
+                    >
+                      Continue with fallback
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Render Progress */}
               {exportProgress.status !== 'idle' && (
                 <div
@@ -339,7 +422,7 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                         style={{backgroundColor: 'var(--accent-primary)'}}
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Download</span>
+                        <span>Download Again</span>
                       </a>
                     </div>
                   )}
@@ -354,7 +437,11 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                     exportProgress.status === 'rendering' ||
                     exportProgress.status === 'muxing'
                   }
-                  onClick={() =>
+                  onClick={() => {
+                    if (format === 'webm' && !webCodecs.video) {
+                      setFallbackConfirm(true);
+                      return;
+                    }
                     onStartExport({
                       format,
                       fps,
@@ -363,8 +450,8 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                       videoBitrateKbps: bitrateKbps,
                       includeAudio,
                       alphaChannel,
-                    })
-                  }
+                    });
+                  }}
                   className="flex items-center gap-2 px-4 py-2 rounded text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
                   style={{backgroundColor: 'var(--accent-primary)'}}
                 >
@@ -436,7 +523,7 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
               </div>
 
               <label className="flex items-center justify-between gap-3 p-3 rounded border text-xs cursor-pointer" style={{borderColor: 'var(--border-hairline)'}}>
-                <span>Embed imported sprites, fonts &amp; WAV audio (&le; 4 MB) inside `.json` bundle</span>
+                <span>Embed imported sprites, fonts &amp; audio up to 4 MB inside the `.json` bundle</span>
                 <input
                   type="checkbox"
                   checked={embedSmallAssets}
@@ -445,11 +532,69 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                 />
               </label>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {pendingBundleMode && oversizedAssets.length > 0 && (
+                <div
+                  className="flex flex-col gap-2 p-3.5 rounded border"
+                  style={{backgroundColor: 'var(--bg-well)', borderColor: 'var(--accent-primary)'}}
+                >
+                  <p className="text-xs font-semibold">Large assets exceed the 4 MB inline embed limit</p>
+                  <ul className="text-xs flex flex-col gap-1" style={{color: 'var(--text-secondary)'}}>
+                    {oversizedAssets.map((asset) => (
+                      <li key={asset.id}>
+                        {asset.name} · {(asset.sizeBytes / (1024 * 1024)).toFixed(2)} MB
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onExportBundleJson('external-refs');
+                        setPendingBundleMode(null);
+                        setBundleNotice('Exported JSON with external references for large assets. Relink them after import.');
+                      }}
+                      className="px-3 py-2 rounded border text-xs cursor-pointer"
+                      style={{borderColor: 'var(--border-hairline)'}}
+                    >
+                      Proceed with external references
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onExportBundleJson('compress-audio');
+                        setPendingBundleMode(null);
+                        setBundleNotice('Compressed audio where supported, then exported the JSON bundle.');
+                      }}
+                      className="px-3 py-2 rounded border text-xs cursor-pointer"
+                      style={{borderColor: 'var(--border-hairline)'}}
+                    >
+                      Convert / compress audio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onExportBundleZip();
+                        setPendingBundleMode(null);
+                        setBundleNotice('Exported a self-contained .zip workspace bundle.');
+                      }}
+                      className="px-3 py-2 rounded text-xs font-semibold text-white cursor-pointer"
+                      style={{backgroundColor: 'var(--accent-primary)'}}
+                    >
+                      Export .ZIP archive
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 <button
                   type="button"
                   onClick={async () => {
-                    await onExportBundleJson(embedSmallAssets);
+                    if (embedSmallAssets && oversizedAssets.length > 0) {
+                      setPendingBundleMode('embed-inline');
+                      return;
+                    }
+                    await onExportBundleJson(embedSmallAssets ? 'embed-inline' : 'external-refs');
                     setBundleNotice('Exported portable .celframe.json project bundle.');
                   }}
                   className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded border text-xs font-medium cursor-pointer"
@@ -490,19 +635,39 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                   <RotateCcw className="w-4 h-4" />
                   <span>Reset Anime Scene</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onExportBundleZip();
+                    setBundleNotice('Exported self-contained .zip workspace bundle.');
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded border text-xs font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-hairline)',
+                  }}
+                >
+                  <Download className="w-4 h-4" style={{color: 'var(--accent-primary)'}} />
+                  <span>Export .ZIP</span>
+                </button>
               </div>
 
               <input
                 ref={bundleFileRef}
                 type="file"
-                accept=".json,application/json"
+                accept=".json,.celframe.json,application/json,.zip,application/zip"
                 className="hidden"
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
                   try {
-                    const text = await file.text();
-                    await onImportBundleJson(text);
+                    if (file.name.toLowerCase().endsWith('.zip')) {
+                      await onImportBundleZip(file);
+                    } else {
+                      const text = await file.text();
+                      await onImportBundleJson(text);
+                    }
                     setBundleNotice(`Imported "${file.name}" successfully.`);
                   } catch (err) {
                     setBundleNotice(

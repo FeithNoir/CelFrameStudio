@@ -1,7 +1,8 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FolderOpen, Layers, Sliders, Tv} from 'lucide-react';
 import type {
   AssetRecord,
+  BundleExportMode,
   Clip,
   ExportOptions,
   ExportProgress,
@@ -16,7 +17,7 @@ import {
   createStarterAnimeProject,
 } from './engine/defaultProject';
 import {storageEngine} from './engine/storageAdapter';
-import {sanitizeSvgMarkup, validateMediaMagicBytes} from './engine/security';
+import {looksLikeProjectBundleFile, sanitizeSvgMarkup, validateMediaMagicBytes} from './engine/security';
 import {extractAudioPeaks, timelineAudioEngine} from './engine/audioEngine';
 import {DEFAULT_TRANSFORM, parseSrtOrVtt} from './engine/keyframeMath';
 import {runStudioExport} from './engine/exporter';
@@ -44,6 +45,11 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModalKind>('none');
   const [mobilePane, setMobilePane] = useState<MobilePane>('stage');
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [projectFilePrompt, setProjectFilePrompt] = useState<string | null>(null);
+  const [pendingProjectFile, setPendingProjectFile] = useState<File | null>(null);
+  const [relinkTarget, setRelinkTarget] = useState<AssetRecord | null>(null);
+  const [tabletInspectorOpen, setTabletInspectorOpen] = useState(false);
+  const relinkInputRef = useRef<HTMLInputElement | null>(null);
 
   const [historyPast, setHistoryPast] = useState<Project[]>([]);
   const [historyFuture, setHistoryFuture] = useState<Project[]>([]);
@@ -172,7 +178,8 @@ export default function App() {
       playStartPosRef.current,
       project.tracks,
       project.clips,
-      assets
+      assets,
+      project.durationMs
     );
 
     const tick = (now: number) => {
@@ -184,7 +191,7 @@ export default function App() {
           playStartClockRef.current = now;
           playStartPosRef.current = 0;
           setCurrentTimeMs(0);
-          void timelineAudioEngine.startPlayback(0, project.tracks, project.clips, assets);
+          void timelineAudioEngine.startPlayback(0, project.tracks, project.clips, assets, project.durationMs);
           rafRef.current = requestAnimationFrame(tick);
         } else {
           setCurrentTimeMs(project.durationMs);
@@ -193,7 +200,7 @@ export default function App() {
         return;
       }
 
-      setCurrentTimeMs(nextTime);
+      setCurrentTimeMs((prev) => (Math.abs(prev - nextTime) >= 16 ? nextTime : prev));
       rafRef.current = requestAnimationFrame(tick);
     };
 
@@ -246,9 +253,31 @@ export default function App() {
   const handleImportFiles = async (fileList: FileList) => {
     const files = Array.from(fileList);
     let importedCount = 0;
+    setImportNotice(null);
+    setProjectFilePrompt(null);
 
     for (const file of files) {
       const ext = (file.name.split('.').pop() || '').toLowerCase();
+      if (file.name.toLowerCase().endsWith('.zip') || ext === 'zip') {
+        try {
+          const restored = await storageEngine.importProjectZip(file);
+          setProject(restored.project);
+          setAssets(restored.assets);
+          setCurrentTimeMs(0);
+          setSelectedClipId(null);
+          setImportNotice(`Imported workspace archive "${file.name}".`);
+        } catch (err) {
+          setImportNotice(err instanceof Error ? err.message : 'Invalid project ZIP archive.');
+        }
+        continue;
+      }
+      if (await looksLikeProjectBundleFile(file)) {
+        setPendingProjectFile(file);
+        setProjectFilePrompt(
+          `"${file.name}" looks like a CelFrame project file. Open it in Project JSON → Import .JSON?`
+        );
+        continue;
+      }
       // Handle SRT/VTT direct subtitle imports
       if (ext === 'srt' || ext === 'vtt') {
         const text = await file.text();
@@ -679,21 +708,38 @@ export default function App() {
     await runStudioExport(project, assets, options, currentTimeMs, setExportProgress);
   };
 
-  const handleExportBundleJson = async (embedAssets: boolean) => {
-    const bundle = await storageEngine.exportProjectBundle(
-      project,
-      assets,
-      embedAssets
-    );
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-      type: 'application/json',
-    });
+  const downloadBlob = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.celframe.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportBundleJson = async (mode: BundleExportMode) => {
+    const bundle = await storageEngine.exportProjectBundle(project, assets, mode);
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+      type: 'application/json',
+    });
+    downloadBlob(
+      blob,
+      `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.celframe.json`
+    );
+    const missing = bundle.assets.filter((asset) => asset.missing && !asset.isBuiltIn);
+    if (missing.length > 0) {
+      setImportNotice(
+        `${missing.length} asset(s) were exported as external references. Relink them after reopening the project.`
+      );
+    }
+  };
+
+  const handleExportBundleZip = async () => {
+    const blob = await storageEngine.exportProjectZip(project, assets);
+    downloadBlob(
+      blob,
+      `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.celframe.zip`
+    );
   };
 
   const handleImportBundleJson = async (jsonText: string) => {
@@ -702,6 +748,39 @@ export default function App() {
     setAssets(restored.assets);
     setCurrentTimeMs(0);
     setSelectedClipId(null);
+    const missing = restored.assets.filter((asset) => asset.missing);
+    setImportNotice(
+      missing.length > 0
+        ? `Imported project with ${missing.length} missing asset(s). Use Relink File... to restore media.`
+        : 'Imported project bundle successfully.'
+    );
+  };
+
+  const handleImportBundleZip = async (blob: Blob) => {
+    const restored = await storageEngine.importProjectZip(blob);
+    setProject(restored.project);
+    setAssets(restored.assets);
+    setCurrentTimeMs(0);
+    setSelectedClipId(null);
+  };
+
+  const handleAcceptProjectFile = async () => {
+    if (!pendingProjectFile) return;
+    try {
+      const text = await pendingProjectFile.text();
+      await handleImportBundleJson(text);
+      setActiveModal('none');
+    } catch (err) {
+      setImportNotice(err instanceof Error ? err.message : 'Invalid project JSON bundle.');
+    } finally {
+      setPendingProjectFile(null);
+      setProjectFilePrompt(null);
+    }
+  };
+
+  const handleRelinkAsset = (asset: AssetRecord) => {
+    setRelinkTarget(asset);
+    relinkInputRef.current?.click();
   };
 
   const handleResetDemoProject = async () => {
@@ -715,10 +794,11 @@ export default function App() {
   };
 
   const selectedClip = project.clips.find((c) => c.id === selectedClipId) ?? null;
+  const oversizedAssets = useMemo(() => storageEngine.listOversizedAssets(assets), [assets]);
 
   return (
     <div
-      className="h-screen w-screen flex flex-col overflow-hidden"
+      className="h-dvh w-screen flex flex-col overflow-hidden"
       style={{
         backgroundColor: 'var(--bg-canvas)',
         color: 'var(--text-primary)',
@@ -731,12 +811,12 @@ export default function App() {
       />
 
       {/* Main Responsive Workstation Grid */}
-      <main className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[276px_minmax(0,1fr)_310px]">
-        {/* Left Asset Bin (Desktop visible or Mobile 'assets' tab) */}
+      <main className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-[240px_minmax(0,1fr)] lg:grid-cols-[276px_minmax(0,1fr)_310px] relative">
+        {/* Left Asset Bin (Desktop/tablet visible or Mobile 'assets' tab) */}
         <div
           className={`${
             mobilePane === 'assets' ? 'flex' : 'hidden'
-          } lg:flex flex-col min-h-0 flex-1 lg:flex-none`}
+          } md:flex flex-col min-h-0 flex-1 md:flex-none`}
         >
           <AssetBin
             assets={assets}
@@ -745,7 +825,18 @@ export default function App() {
             onAddSubtitleClip={handleAddSubtitleClip}
             onAddHtmlClip={handleAddHtmlClip}
             onDeleteAsset={handleDeleteAsset}
+            onRelinkAsset={handleRelinkAsset}
+            onOpenProjectJson={() => setActiveModal('bundle')}
+            onDismissNotice={() => {
+              setImportNotice(null);
+              setProjectFilePrompt(null);
+              setPendingProjectFile(null);
+            }}
             importNotice={importNotice}
+            projectFilePrompt={projectFilePrompt}
+            onAcceptProjectFile={() => {
+              void handleAcceptProjectFile();
+            }}
           />
         </div>
 
@@ -753,12 +844,12 @@ export default function App() {
         <div
           className={`${
             mobilePane === 'stage' || mobilePane === 'timeline' ? 'flex' : 'hidden'
-          } lg:flex flex-col min-h-0 flex-1`}
+          } md:flex flex-col min-h-0 flex-1`}
         >
           {/* Stage (top half on desktop/tablet, or active on mobile 'stage') */}
           <div
             className={`${
-              mobilePane === 'timeline' ? 'hidden lg:flex' : 'flex'
+              mobilePane === 'timeline' ? 'hidden md:flex' : 'flex'
             } flex-col flex-[1.15] min-h-[240px]`}
           >
             <StageViewport
@@ -815,7 +906,9 @@ export default function App() {
         <div
           className={`${
             mobilePane === 'inspector' ? 'flex' : 'hidden'
-          } lg:flex flex-col min-h-0 flex-1 lg:flex-none`}
+          } ${
+            tabletInspectorOpen ? 'md:flex' : 'md:hidden'
+          } lg:flex flex-col min-h-0 flex-1 lg:flex-none md:absolute md:right-0 md:top-0 md:bottom-0 md:z-20 md:w-[min(100%,320px)] lg:static lg:w-auto`}
         >
           <InspectorPanel
             project={project}
@@ -834,7 +927,7 @@ export default function App() {
       {/* Mobile Bottom Thumb-Accessible Tab Switcher (<= 10% viewport height) */}
       <nav
         aria-label="Mobile workspace tabs"
-        className="grid grid-cols-4 border-t lg:hidden shrink-0"
+        className="grid grid-cols-4 border-t md:hidden shrink-0"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-hairline)',
@@ -855,7 +948,7 @@ export default function App() {
               key={tab.id}
               type="button"
               onClick={() => setMobilePane(tab.id)}
-              className="flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1 py-2 min-h-11 text-[11px] font-medium cursor-pointer"
               style={{
                 color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
               }}
@@ -879,8 +972,39 @@ export default function App() {
         onUpdateProject={(nextProj) => commitProjectChange(() => nextProj)}
         onImportBundleJson={handleImportBundleJson}
         onExportBundleJson={handleExportBundleJson}
+        onExportBundleZip={handleExportBundleZip}
+        onImportBundleZip={handleImportBundleZip}
+        oversizedAssets={oversizedAssets}
         onResetDemoProject={handleResetDemoProject}
       />
+
+      <input
+        ref={relinkInputRef}
+        type="file"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (!file || !relinkTarget) return;
+          const saved = await storageEngine.relinkAsset(relinkTarget, file, file.name);
+          setAssets((prev) => prev.map((asset) => (asset.id === saved.id ? saved : asset)));
+          setImportNotice(`Relinked "${saved.name}".`);
+          setRelinkTarget(null);
+          e.target.value = '';
+        }}
+      />
+
+      <button
+        type="button"
+        onClick={() => setTabletInspectorOpen((open) => !open)}
+        className="hidden md:flex lg:hidden fixed right-3 bottom-16 z-30 min-h-11 px-3 rounded border text-xs font-medium cursor-pointer"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-strong)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        {tabletInspectorOpen ? 'Hide Inspector' : 'Inspector'}
+      </button>
     </div>
   );
 }
