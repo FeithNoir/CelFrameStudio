@@ -6,7 +6,11 @@ import {storageEngine} from './storageAdapter';
 
 export const DEFAULT_PROJECT_ID = 'proj_anime_classroom_scene';
 
-export async function createBuiltInAssets(): Promise<AssetRecord[]> {
+async function buildBuiltInAssetRecords(): Promise<{
+  assets: AssetRecord[];
+  bgmBlob: Blob;
+  voiceBlob: Blob;
+}> {
   const now = Date.now();
   const talkSvg = buildAnimeHeroineSvg('talk');
   const smileSvg = buildAnimeHeroineSvg('smile');
@@ -40,11 +44,6 @@ export async function createBuiltInAssets(): Promise<AssetRecord[]> {
     isBuiltIn: true,
     createdAt: now,
   };
-
-  const [savedBgm, savedVoice] = await Promise.all([
-    storageEngine.saveAsset(bgmAssetRaw, bgmBlob),
-    storageEngine.saveAsset(voiceAssetRaw, voiceBlob),
-  ]);
 
   const staticAssets: AssetRecord[] = [
     {
@@ -107,15 +106,42 @@ export async function createBuiltInAssets(): Promise<AssetRecord[]> {
       isBuiltIn: true,
       createdAt: now,
     },
-    savedVoice,
-    savedBgm,
+    voiceAssetRaw,
+    bgmAssetRaw,
   ];
 
-  for (const asset of staticAssets.slice(0, 5)) {
-    await storageEngine.saveAsset(asset);
+  return {assets: staticAssets, bgmBlob, voiceBlob};
+}
+
+export async function createBuiltInAssetsInMemory(): Promise<AssetRecord[]> {
+  const {assets, bgmBlob, voiceBlob} = await buildBuiltInAssetRecords();
+  return assets.map((asset) => {
+    if (asset.id === 'asset_ambient_bgm') {
+      return {...asset, srcUrl: URL.createObjectURL(bgmBlob)};
+    }
+    if (asset.id === 'asset_voice_line_01') {
+      return {...asset, srcUrl: URL.createObjectURL(voiceBlob)};
+    }
+    return asset;
+  });
+}
+
+export async function createBuiltInAssets(): Promise<AssetRecord[]> {
+  const {assets, bgmBlob, voiceBlob} = await buildBuiltInAssetRecords();
+  const saved: AssetRecord[] = [];
+
+  for (const asset of assets) {
+    if (asset.id === 'asset_ambient_bgm') {
+      saved.push(await storageEngine.saveAsset(asset, bgmBlob));
+    } else if (asset.id === 'asset_voice_line_01') {
+      saved.push(await storageEngine.saveAsset(asset, voiceBlob));
+    } else {
+      await storageEngine.saveAsset(asset);
+      saved.push(asset);
+    }
   }
 
-  return staticAssets;
+  return saved;
 }
 
 export function createStarterAnimeProject(): Project {

@@ -46,6 +46,8 @@ The playhead is the single clock. Preview interpolation, audio scheduling, and e
 2. If the Origin Private File System is available, binaries are written under `celframe_assets/`.
 3. Asset metadata is stored without ephemeral `blob:` URLs, except for built-in static assets.
 4. On load, blobs are rehydrated into object URLs. Missing binaries set `asset.missing = true`.
+5. If IndexedDB cannot open, the demo keeps the starter scene in memory, shows a Media Bin notice, and skips persistence until the tab reloads.
+6. Unknown demo URLs render `src/shared/NotFoundPage.tsx`. Vercel rewrites those paths to `index.html`; `public/404.html` covers a static miss.
 
 ### Portable exchange
 

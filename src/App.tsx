@@ -14,6 +14,7 @@ import type {
 import {
   DEFAULT_PROJECT_ID,
   createBuiltInAssets,
+  createBuiltInAssetsInMemory,
   createStarterAnimeProject,
 } from './engine/defaultProject';
 import {storageEngine} from './engine/storageAdapter';
@@ -49,6 +50,7 @@ export default function App() {
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
   const playbackRef = useRef<PlaybackWorkspaceHandle | null>(null);
   const playheadRef = useRef(0);
+  const persistenceRef = useRef(true);
 
   const [historyPast, setHistoryPast] = useState<Project[]>([]);
   const [historyFuture, setHistoryFuture] = useState<Project[]>([]);
@@ -79,39 +81,57 @@ export default function App() {
   useEffect(() => {
     let active = true;
     (async () => {
-      await storageEngine.init();
-      if (!active) return;
-      setStorageKind(storageEngine.backendKind);
+      try {
+        await storageEngine.init();
+        if (!active) return;
+        setStorageKind(storageEngine.backendKind);
 
-      const savedProj = await storageEngine.loadProject(DEFAULT_PROJECT_ID);
-      let loadedAssets = await storageEngine.loadAllAssets();
+        const savedProj = await storageEngine.loadProject(DEFAULT_PROJECT_ID);
+        let loadedAssets = await storageEngine.loadAllAssets();
 
-      if (loadedAssets.length === 0) {
-        loadedAssets = await createBuiltInAssets();
-      } else {
-        // Hydrate custom uploaded fonts via FontFace API
-        for (const a of loadedAssets) {
-          if (a.kind === 'font' && a.srcUrl && a.fontFamily) {
-            try {
-              const ff = new FontFace(a.fontFamily, `url(${a.srcUrl})`);
-              await ff.load();
-              document.fonts.add(ff);
-            } catch {
-              // ignore invalid persisted font
+        if (loadedAssets.length === 0) {
+          loadedAssets = await createBuiltInAssets();
+        } else {
+          // Hydrate custom uploaded fonts via FontFace API
+          for (const a of loadedAssets) {
+            if (a.kind === 'font' && a.srcUrl && a.fontFamily) {
+              try {
+                const ff = new FontFace(a.fontFamily, `url(${a.srcUrl})`);
+                await ff.load();
+                document.fonts.add(ff);
+              } catch {
+                // ignore invalid persisted font
+              }
             }
           }
         }
-      }
 
-      const activeProj = savedProj ?? createStarterAnimeProject();
-      if (!savedProj) {
-        await storageEngine.saveProject(activeProj);
-      }
+        const activeProj = savedProj ?? createStarterAnimeProject();
+        if (!savedProj) {
+          await storageEngine.saveProject(activeProj);
+        }
 
-      if (!active) return;
-      setAssets(loadedAssets);
-      setProject(activeProj);
-      setIsReady(true);
+        if (!active) return;
+        persistenceRef.current = true;
+        setAssets(loadedAssets);
+        setProject(activeProj);
+        setIsReady(true);
+      } catch {
+        persistenceRef.current = false;
+        let memoryAssets: AssetRecord[] = [];
+        try {
+          memoryAssets = await createBuiltInAssetsInMemory();
+        } catch {
+          memoryAssets = [];
+        }
+        if (!active) return;
+        setAssets(memoryAssets);
+        setProject(createStarterAnimeProject());
+        setImportNotice(
+          'Browser storage is unavailable. The demo is running in memory and will reset when this tab reloads.'
+        );
+        setIsReady(true);
+      }
     })();
 
     return () => {
@@ -122,9 +142,14 @@ export default function App() {
 
   // Debounced auto-save to IndexedDB
   useEffect(() => {
-    if (!isReady) return;
+    if (!isReady || !persistenceRef.current) return;
     const timer = setTimeout(() => {
-      void storageEngine.saveProject(project);
+      void storageEngine.saveProject(project).catch(() => {
+        persistenceRef.current = false;
+        setImportNotice(
+          'Browser storage stopped responding. Further edits stay in memory until this tab reloads.'
+        );
+      });
     }, 350);
     return () => clearTimeout(timer);
   }, [project, isReady]);
@@ -172,6 +197,10 @@ export default function App() {
     for (const file of files) {
       const ext = (file.name.split('.').pop() || '').toLowerCase();
       if (file.name.toLowerCase().endsWith('.zip') || ext === 'zip') {
+        if (!persistenceRef.current) {
+          setImportNotice('Workspace import needs browser storage. This demo session is running in memory.');
+          continue;
+        }
         try {
           const restored = await storageEngine.importProjectZip(file);
           setProject(restored.project);
@@ -279,29 +308,43 @@ export default function App() {
         }
       }
 
-      const saved = await storageEngine.saveAsset(
-        {
-          id,
-          name: file.name,
-          kind: validation.kind,
-          mimeType: validation.mimeType,
-          sizeBytes: fileToSave.size,
-          width,
-          height,
-          durationMs,
-          waveformPeaks,
-          fontFamily,
-          createdAt: Date.now(),
-        },
-        fileToSave
-      );
+      const incomingAsset: AssetRecord = {
+        id,
+        name: file.name,
+        kind: validation.kind,
+        mimeType: validation.mimeType,
+        sizeBytes: fileToSave.size,
+        width,
+        height,
+        durationMs,
+        waveformPeaks,
+        fontFamily,
+        createdAt: Date.now(),
+      };
+
+      let saved: AssetRecord;
+      try {
+        saved = persistenceRef.current
+          ? await storageEngine.saveAsset(incomingAsset, fileToSave)
+          : {...incomingAsset, srcUrl: URL.createObjectURL(fileToSave)};
+      } catch {
+        persistenceRef.current = false;
+        saved = {...incomingAsset, srcUrl: URL.createObjectURL(fileToSave)};
+        setImportNotice(
+          'Browser storage is unavailable. Imported files stay in memory for this demo session.'
+        );
+      }
 
       setAssets((prev) => [saved, ...prev]);
       importedCount++;
     }
 
     if (importedCount > 0) {
-      setImportNotice(`Imported ${importedCount} verified file(s) into ${storageKind === 'opfs-indexeddb' ? 'OPFS' : 'IndexedDB'}.`);
+      setImportNotice(
+        persistenceRef.current
+          ? `Imported ${importedCount} verified file(s) into ${storageKind === 'opfs-indexeddb' ? 'OPFS' : 'IndexedDB'}.`
+          : `Imported ${importedCount} verified file(s) into memory for this demo session.`
+      );
     }
   };
 
@@ -472,7 +515,14 @@ export default function App() {
   };
 
   const handleDeleteAsset = async (asset: AssetRecord) => {
-    await storageEngine.deleteAsset(asset);
+    if (persistenceRef.current) {
+      try {
+        await storageEngine.deleteAsset(asset);
+      } catch {
+        persistenceRef.current = false;
+      }
+    }
+    if (asset.srcUrl?.startsWith('blob:')) URL.revokeObjectURL(asset.srcUrl);
     setAssets((prev) => prev.filter((a) => a.id !== asset.id));
   };
 
@@ -633,50 +683,82 @@ export default function App() {
   };
 
   const handleExportBundleJson = async (mode: BundleExportMode) => {
-    const bundle = await storageEngine.exportProjectBundle(project, assets, mode);
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-      type: 'application/json',
-    });
-    downloadBlob(
-      blob,
-      `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.celframe.json`
-    );
-    const missing = bundle.assets.filter((asset) => asset.missing && !asset.isBuiltIn);
-    if (missing.length > 0) {
-      setImportNotice(
-        `${missing.length} asset(s) were exported as external references. Relink them after reopening the project.`
+    if (!persistenceRef.current) {
+      setImportNotice('Project files need browser storage. This demo session is running in memory.');
+      return;
+    }
+    try {
+      const bundle = await storageEngine.exportProjectBundle(project, assets, mode);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json',
+      });
+      downloadBlob(
+        blob,
+        `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.celframe.json`
       );
+      const missing = bundle.assets.filter((asset) => asset.missing && !asset.isBuiltIn);
+      if (missing.length > 0) {
+        setImportNotice(
+          `${missing.length} asset(s) were exported as external references. Relink them after reopening the project.`
+        );
+      }
+    } catch (err) {
+      setImportNotice(err instanceof Error ? err.message : 'Could not export the project JSON bundle.');
     }
   };
 
   const handleExportBundleZip = async () => {
-    const blob = await storageEngine.exportProjectZip(project, assets);
-    downloadBlob(
-      blob,
-      `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.celframe.zip`
-    );
+    if (!persistenceRef.current) {
+      setImportNotice('ZIP workspaces need browser storage. This demo session is running in memory.');
+      return;
+    }
+    try {
+      const blob = await storageEngine.exportProjectZip(project, assets);
+      downloadBlob(
+        blob,
+        `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.celframe.zip`
+      );
+    } catch (err) {
+      setImportNotice(err instanceof Error ? err.message : 'Could not export the ZIP workspace.');
+    }
   };
 
   const handleImportBundleJson = async (jsonText: string) => {
-    const restored = await storageEngine.importProjectBundle(jsonText);
-    setProject(restored.project);
-    setAssets(restored.assets);
-    playbackRef.current?.seek(0);
-    setSelectedClipId(null);
-    const missing = restored.assets.filter((asset) => asset.missing);
-    setImportNotice(
-      missing.length > 0
-        ? `Imported project with ${missing.length} missing asset(s). Use Relink File... to restore media.`
-        : 'Imported project bundle successfully.'
-    );
+    if (!persistenceRef.current) {
+      setImportNotice('Project import needs browser storage. This demo session is running in memory.');
+      return;
+    }
+    try {
+      const restored = await storageEngine.importProjectBundle(jsonText);
+      setProject(restored.project);
+      setAssets(restored.assets);
+      playbackRef.current?.seek(0);
+      setSelectedClipId(null);
+      const missing = restored.assets.filter((asset) => asset.missing);
+      setImportNotice(
+        missing.length > 0
+          ? `Imported project with ${missing.length} missing asset(s). Use Relink File... to restore media.`
+          : 'Imported project bundle successfully.'
+      );
+    } catch (err) {
+      setImportNotice(err instanceof Error ? err.message : 'Invalid project JSON bundle.');
+    }
   };
 
   const handleImportBundleZip = async (blob: Blob) => {
-    const restored = await storageEngine.importProjectZip(blob);
-    setProject(restored.project);
-    setAssets(restored.assets);
-    playbackRef.current?.seek(0);
-    setSelectedClipId(null);
+    if (!persistenceRef.current) {
+      setImportNotice('Workspace import needs browser storage. This demo session is running in memory.');
+      return;
+    }
+    try {
+      const restored = await storageEngine.importProjectZip(blob);
+      setProject(restored.project);
+      setAssets(restored.assets);
+      playbackRef.current?.seek(0);
+      setSelectedClipId(null);
+    } catch (err) {
+      setImportNotice(err instanceof Error ? err.message : 'Invalid project ZIP archive.');
+    }
   };
 
   const handleAcceptProjectFile = async () => {
@@ -700,8 +782,19 @@ export default function App() {
 
   const handleResetDemoProject = async () => {
     const starter = createStarterAnimeProject();
-    const builtInAssets = await createBuiltInAssets();
-    await storageEngine.saveProject(starter);
+    let builtInAssets: AssetRecord[];
+    try {
+      builtInAssets = persistenceRef.current
+        ? await createBuiltInAssets()
+        : await createBuiltInAssetsInMemory();
+      if (persistenceRef.current) await storageEngine.saveProject(starter);
+    } catch {
+      persistenceRef.current = false;
+      builtInAssets = await createBuiltInAssetsInMemory();
+      setImportNotice(
+        'Browser storage is unavailable. The starter scene was restored in memory for this demo session.'
+      );
+    }
     setAssets(builtInAssets);
     setProject(starter);
     playbackRef.current?.seek(0);
@@ -853,7 +946,29 @@ export default function App() {
         onChange={async (e) => {
           const file = e.target.files?.[0];
           if (!file || !relinkTarget) return;
-          const saved = await storageEngine.relinkAsset(relinkTarget, file, file.name);
+          let saved: AssetRecord;
+          try {
+            saved = persistenceRef.current
+              ? await storageEngine.relinkAsset(relinkTarget, file, file.name)
+              : {
+                  ...relinkTarget,
+                  name: file.name || relinkTarget.name,
+                  mimeType: file.type || relinkTarget.mimeType,
+                  sizeBytes: file.size,
+                  missing: false,
+                  srcUrl: URL.createObjectURL(file),
+                };
+          } catch {
+            persistenceRef.current = false;
+            saved = {
+              ...relinkTarget,
+              name: file.name || relinkTarget.name,
+              mimeType: file.type || relinkTarget.mimeType,
+              sizeBytes: file.size,
+              missing: false,
+              srcUrl: URL.createObjectURL(file),
+            };
+          }
           setAssets((prev) => prev.map((asset) => (asset.id === saved.id ? saved : asset)));
           setImportNotice(`Relinked "${saved.name}".`);
           setRelinkTarget(null);

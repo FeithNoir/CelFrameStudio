@@ -71,6 +71,12 @@ Open [http://localhost:3000](http://localhost:3000). The starter scene **Episode
 | `npm run preview` | Serve the production bundle |
 | `npm run lint` | Typecheck with `tsc --noEmit` |
 
+### Vercel demo
+
+`vercel.json` builds the Vite app into `dist/` and rewrites unknown paths to `index.html`. `/` opens the workstation. Any other path renders the 404 page in `src/shared/NotFoundPage.tsx`. If the host serves a static miss instead, `public/404.html` is the same recovery screen.
+
+The demo stays usable when a browser blocks IndexedDB: the starter scene loads in memory and the Media Bin shows a notice. OPFS still falls back to IndexedDB blobs when the private file system is missing. WebM export keeps the existing MediaRecorder confirmation path when WebCodecs is unavailable. GIF and PNG remain available on those browsers.
+
 ---
 
 ## Workflow
@@ -159,6 +165,7 @@ flowchart LR
 | :--- | :--- |
 | `src/App.tsx` | Shell, history, playback clock, import routing |
 | `src/components/` | Stage, timeline, inspector, media bin, modals |
+| `src/shared/NotFoundPage.tsx` | Demo 404 recovery screen |
 | `src/engine/storageAdapter.ts` | Persistence, JSON/ZIP bundles, relink |
 | `src/engine/exporter.ts` | Deterministic render and download; codecs load when an export starts |
 | `src/engine/audioEngine.ts` | Playback, looping, offline mix |
