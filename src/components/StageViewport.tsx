@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -84,24 +84,31 @@ export const StageViewport: React.FC<StageViewportProps> = ({
     return () => observer.disconnect();
   }, [project.width, project.height]);
 
-  const assetMap = new Map(assets.map((a) => [a.id, a]));
-  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
+  const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
+  const trackMap = useMemo(
+    () => new Map(project.tracks.map((t) => [t.id, t])),
+    [project.tracks]
+  );
 
-  const activeVisualClips = project.clips
-    .filter((clip) => {
-      if (clip.kind === 'audio') return false;
-      const track = trackMap.get(clip.trackId);
-      if (!track || !track.visible) return false;
-      return (
-        currentTimeMs >= clip.startTimeMs &&
-        currentTimeMs < clip.startTimeMs + clip.durationMs
-      );
-    })
-    .sort((a, b) => {
-      const za = trackMap.get(a.trackId)?.zIndex ?? 0;
-      const zb = trackMap.get(b.trackId)?.zIndex ?? 0;
-      return za - zb;
-    });
+  const activeVisualClips = useMemo(
+    () =>
+      project.clips
+        .filter((clip) => {
+          if (clip.kind === 'audio') return false;
+          const track = trackMap.get(clip.trackId);
+          if (!track || !track.visible) return false;
+          return (
+            currentTimeMs >= clip.startTimeMs &&
+            currentTimeMs < clip.startTimeMs + clip.durationMs
+          );
+        })
+        .sort((a, b) => {
+          const za = trackMap.get(a.trackId)?.zIndex ?? 0;
+          const zb = trackMap.get(b.trackId)?.zIndex ?? 0;
+          return za - zb;
+        }),
+    [project.clips, trackMap, currentTimeMs]
+  );
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
@@ -164,7 +171,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             disabled={!canUndo}
             title="Undo"
             aria-label="Undo"
-            className="p-1.5 rounded border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="p-1.5 min-h-11 min-w-11 rounded border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-hairline)',
@@ -179,7 +186,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             disabled={!canRedo}
             title="Redo"
             aria-label="Redo"
-            className="p-1.5 rounded border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="p-1.5 min-h-11 min-w-11 rounded border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-hairline)',
@@ -193,7 +200,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             onClick={() => setShowSafeZones((v) => !v)}
             title="Toggle action & title safe guides"
             aria-label="Toggle safe guides"
-            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer whitespace-nowrap"
+            className="flex items-center justify-center gap-1 px-2.5 py-1.5 min-h-11 min-w-11 text-xs font-medium rounded border cursor-pointer whitespace-nowrap"
             style={{
               backgroundColor: showSafeZones ? 'var(--bg-well)' : 'var(--bg-canvas)',
               borderColor: showSafeZones
@@ -214,7 +221,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                 : 'Switch to Studio Nocturne'
             }
             aria-label="Toggle Light or Dark theme"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer whitespace-nowrap"
+            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 min-h-11 min-w-11 text-xs font-medium rounded border cursor-pointer whitespace-nowrap"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-hairline)',
@@ -502,14 +509,14 @@ export const StageViewport: React.FC<StageViewportProps> = ({
 
       {/* Transport & Timecode Bar */}
       <div
-        className="flex items-center justify-between gap-3 px-4 py-2 border-t shrink-0"
+        className="flex flex-col gap-2 px-3 py-2 border-t shrink-0 min-[560px]:flex-row min-[560px]:items-center min-[560px]:justify-between min-[560px]:gap-3 sm:px-4"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-hairline)',
         }}
       >
         {/* Tabular Timecode */}
-        <div className="flex items-center gap-2 font-mono-tabular text-xs shrink-0">
+        <div className="flex items-center justify-center gap-2 font-mono-tabular text-[11px] sm:text-xs shrink-0 min-[560px]:justify-start">
           <span style={{color: 'var(--accent-primary)', fontWeight: 600}}>
             {formatTimecode(currentTimeMs, project.fps)}
           </span>
@@ -519,8 +526,9 @@ export const StageViewport: React.FC<StageViewportProps> = ({
           </span>
         </div>
 
+        <div className="flex items-center justify-center gap-2 min-[560px]:contents">
         {/* Playback Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center justify-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => onSeek(0)}
@@ -562,7 +570,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             ) : (
               <Play className="w-3.5 h-3.5" />
             )}
-            <span>{isPlaying ? 'Pause' : 'Play'}</span>
+            <span className="hidden min-[560px]:inline">{isPlaying ? 'Pause' : 'Play'}</span>
           </button>
           <button
             type="button"
@@ -583,13 +591,13 @@ export const StageViewport: React.FC<StageViewportProps> = ({
         </div>
 
         {/* Loop & Frame Index */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center justify-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onToggleLoop}
             title="Toggle loop playback"
             aria-label="Toggle loop playback"
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap"
+            className="flex items-center justify-center gap-1 px-2.5 py-1.5 min-h-11 min-w-11 rounded border text-xs font-medium cursor-pointer whitespace-nowrap"
             style={{
               backgroundColor: isLooping ? 'var(--bg-well)' : 'var(--bg-canvas)',
               borderColor: isLooping
@@ -607,6 +615,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
           >
             F{Math.floor((currentTimeMs / 1000) * project.fps)}
           </span>
+        </div>
         </div>
       </div>
     </section>

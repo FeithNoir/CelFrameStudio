@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FolderOpen, Layers, Sliders, Tv} from 'lucide-react';
 import type {
   AssetRecord,
@@ -20,16 +20,15 @@ import {storageEngine} from './engine/storageAdapter';
 import {looksLikeProjectBundleFile, sanitizeSvgMarkup, validateMediaMagicBytes} from './engine/security';
 import {extractAudioPeaks, timelineAudioEngine} from './engine/audioEngine';
 import {DEFAULT_TRANSFORM, parseSrtOrVtt} from './engine/keyframeMath';
-import {runStudioExport} from './engine/exporter';
-import {executeMcpTool} from './engine/mcpBridge';
 import {TopBar, type ActiveModalKind} from './components/TopBar';
 import {AssetBin} from './components/AssetBin';
-import {StageViewport} from './components/StageViewport';
-import {TimelinePanel} from './components/TimelinePanel';
-import {InspectorPanel} from './components/InspectorPanel';
-import {StudioModals} from './components/StudioModals';
+import {
+  PlaybackWorkspace,
+  type MobilePane,
+  type PlaybackWorkspaceHandle,
+} from './components/PlaybackWorkspace';
 
-type MobilePane = 'stage' | 'timeline' | 'assets' | 'inspector';
+const StudioModals = lazy(() => import('./components/StudioModals'));
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>('dark');
@@ -38,9 +37,6 @@ export default function App() {
   const [storageKind, setStorageKind] = useState<StorageBackendKind>('indexeddb-only');
   const [isReady, setIsReady] = useState(false);
 
-  const [currentTimeMs, setCurrentTimeMs] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isLooping, setIsLooping] = useState(true);
   const [selectedClipId, setSelectedClipId] = useState<string | null>('clip_char_talk');
   const [activeModal, setActiveModal] = useState<ActiveModalKind>('none');
   const [mobilePane, setMobilePane] = useState<MobilePane>('stage');
@@ -49,7 +45,10 @@ export default function App() {
   const [pendingProjectFile, setPendingProjectFile] = useState<File | null>(null);
   const [relinkTarget, setRelinkTarget] = useState<AssetRecord | null>(null);
   const [tabletInspectorOpen, setTabletInspectorOpen] = useState(false);
+  const [modalsMounted, setModalsMounted] = useState(false);
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
+  const playbackRef = useRef<PlaybackWorkspaceHandle | null>(null);
+  const playheadRef = useRef(0);
 
   const [historyPast, setHistoryPast] = useState<Project[]>([]);
   const [historyFuture, setHistoryFuture] = useState<Project[]>([]);
@@ -62,9 +61,9 @@ export default function App() {
     message: '',
   });
 
-  const rafRef = useRef<number | null>(null);
-  const playStartClockRef = useRef<number>(0);
-  const playStartPosRef = useRef<number>(0);
+  useEffect(() => {
+    if (activeModal !== 'none') setModalsMounted(true);
+  }, [activeModal]);
 
   // Sync DORFic Light/Dark class on <html>
   useEffect(() => {
@@ -164,92 +163,6 @@ export default function App() {
     });
   }, [project]);
 
-  // Playback loop synced with Web Audio Engine
-  useEffect(() => {
-    if (!isPlaying) {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      timelineAudioEngine.stopAll();
-      return;
-    }
-
-    playStartClockRef.current = performance.now();
-    playStartPosRef.current = currentTimeMs >= project.durationMs ? 0 : currentTimeMs;
-    void timelineAudioEngine.startPlayback(
-      playStartPosRef.current,
-      project.tracks,
-      project.clips,
-      assets,
-      project.durationMs
-    );
-
-    const tick = (now: number) => {
-      const elapsed = now - playStartClockRef.current;
-      const nextTime = playStartPosRef.current + elapsed;
-
-      if (nextTime >= project.durationMs) {
-        if (isLooping) {
-          playStartClockRef.current = now;
-          playStartPosRef.current = 0;
-          setCurrentTimeMs(0);
-          void timelineAudioEngine.startPlayback(0, project.tracks, project.clips, assets, project.durationMs);
-          rafRef.current = requestAnimationFrame(tick);
-        } else {
-          setCurrentTimeMs(project.durationMs);
-          setIsPlaying(false);
-        }
-        return;
-      }
-
-      setCurrentTimeMs((prev) => (Math.abs(prev - nextTime) >= 16 ? nextTime : prev));
-      rafRef.current = requestAnimationFrame(tick);
-    };
-
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    };
-  }, [isPlaying, isLooping, project.durationMs, project.tracks, project.clips, assets]);
-
-  // Keyboard shortcuts (Space Play/Pause, Undo/Redo, Step Frame)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      if (e.code === 'Space') {
-        e.preventDefault();
-        setIsPlaying((p) => !p);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if (e.code === 'ArrowLeft') {
-        e.preventDefault();
-        setIsPlaying(false);
-        setCurrentTimeMs((t) => Math.max(0, t - Math.round(1000 / project.fps)));
-      } else if (e.code === 'ArrowRight') {
-        e.preventDefault();
-        setIsPlaying(false);
-        setCurrentTimeMs((t) =>
-          Math.min(project.durationMs, t + Math.round(1000 / project.fps))
-        );
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, project.fps, project.durationMs]);
-
-  const handleSeek = (timeMs: number) => {
-    setIsPlaying(false);
-    setCurrentTimeMs(Math.max(0, Math.min(project.durationMs, timeMs)));
-  };
-
   const handleImportFiles = async (fileList: FileList) => {
     const files = Array.from(fileList);
     let importedCount = 0;
@@ -263,7 +176,7 @@ export default function App() {
           const restored = await storageEngine.importProjectZip(file);
           setProject(restored.project);
           setAssets(restored.assets);
-          setCurrentTimeMs(0);
+          playbackRef.current?.seek(0);
           setSelectedClipId(null);
           setImportNotice(`Imported workspace archive "${file.name}".`);
         } catch (err) {
@@ -283,6 +196,7 @@ export default function App() {
         const text = await file.text();
         const cues = parseSrtOrVtt(text);
         if (cues.length > 0) {
+          const {executeMcpTool} = await import('./engine/mcpBridge');
           const res = executeMcpTool(
             'subtitle_batch_import',
             {srtText: text, fontFamily: 'Plus Jakarta Sans'},
@@ -430,7 +344,7 @@ export default function App() {
       name: asset.name,
       kind: clipKind,
       assetId: asset.id,
-      startTimeMs: Math.round(currentTimeMs),
+      startTimeMs: Math.round(playheadRef.current),
       durationMs,
       inPointMs: 0,
       outPointMs: durationMs,
@@ -474,7 +388,7 @@ export default function App() {
       trackId: subTrack.id,
       name: 'New Subtitle Cue',
       kind: 'subtitle',
-      startTimeMs: Math.round(currentTimeMs),
+      startTimeMs: Math.round(playheadRef.current),
       durationMs: 3000,
       inPointMs: 0,
       outPointMs: 3000,
@@ -534,7 +448,7 @@ export default function App() {
       trackId: overlayTrack.id,
       name: 'Title Card Overlay',
       kind: 'html',
-      startTimeMs: Math.round(currentTimeMs),
+      startTimeMs: Math.round(playheadRef.current),
       durationMs: 3500,
       inPointMs: 0,
       outPointMs: 3500,
@@ -595,12 +509,12 @@ export default function App() {
     const clip = project.clips.find((c) => c.id === clipId);
     if (!clip) return;
     if (
-      currentTimeMs <= clip.startTimeMs + 150 ||
-      currentTimeMs >= clip.startTimeMs + clip.durationMs - 150
+      playheadRef.current <= clip.startTimeMs + 150 ||
+      playheadRef.current >= clip.startTimeMs + clip.durationMs - 150
     ) {
       return;
     }
-    const splitOffset = Math.round(currentTimeMs - clip.startTimeMs);
+    const splitOffset = Math.round(playheadRef.current - clip.startTimeMs);
     const leftClip: Clip = {
       ...clip,
       durationMs: splitOffset,
@@ -609,7 +523,7 @@ export default function App() {
     const rightClip: Clip = {
       ...clip,
       id: `clip_split_${Date.now()}`,
-      startTimeMs: Math.round(currentTimeMs),
+      startTimeMs: Math.round(playheadRef.current),
       durationMs: clip.durationMs - splitOffset,
       inPointMs: clip.inPointMs + splitOffset,
       keyframes: [],
@@ -704,8 +618,9 @@ export default function App() {
   };
 
   const handleStartExport = async (options: ExportOptions) => {
-    setIsPlaying(false);
-    await runStudioExport(project, assets, options, currentTimeMs, setExportProgress);
+    playbackRef.current?.pause();
+    const {runStudioExport} = await import('./engine/exporter');
+    await runStudioExport(project, assets, options, playheadRef.current, setExportProgress);
   };
 
   const downloadBlob = (blob: Blob, filename: string) => {
@@ -746,7 +661,7 @@ export default function App() {
     const restored = await storageEngine.importProjectBundle(jsonText);
     setProject(restored.project);
     setAssets(restored.assets);
-    setCurrentTimeMs(0);
+    playbackRef.current?.seek(0);
     setSelectedClipId(null);
     const missing = restored.assets.filter((asset) => asset.missing);
     setImportNotice(
@@ -760,7 +675,7 @@ export default function App() {
     const restored = await storageEngine.importProjectZip(blob);
     setProject(restored.project);
     setAssets(restored.assets);
-    setCurrentTimeMs(0);
+    playbackRef.current?.seek(0);
     setSelectedClipId(null);
   };
 
@@ -789,11 +704,10 @@ export default function App() {
     await storageEngine.saveProject(starter);
     setAssets(builtInAssets);
     setProject(starter);
-    setCurrentTimeMs(0);
+    playbackRef.current?.seek(0);
     setSelectedClipId('clip_char_talk');
   };
 
-  const selectedClip = project.clips.find((c) => c.id === selectedClipId) ?? null;
   const oversizedAssets = useMemo(() => storageEngine.listOversizedAssets(assets), [assets]);
 
   return (
@@ -802,6 +716,7 @@ export default function App() {
       style={{
         backgroundColor: 'var(--bg-canvas)',
         color: 'var(--text-primary)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
       }}
     >
       <TopBar
@@ -816,7 +731,7 @@ export default function App() {
         <div
           className={`${
             mobilePane === 'assets' ? 'flex' : 'hidden'
-          } md:flex flex-col min-h-0 flex-1 md:flex-none`}
+          } md:flex flex-col min-h-0 min-w-0 flex-1 md:flex-none`}
         >
           <AssetBin
             assets={assets}
@@ -840,88 +755,37 @@ export default function App() {
           />
         </div>
 
-        {/* Center Interactive Stage + Multi-Track Timeline */}
-        <div
-          className={`${
-            mobilePane === 'stage' || mobilePane === 'timeline' ? 'flex' : 'hidden'
-          } md:flex flex-col min-h-0 flex-1`}
-        >
-          {/* Stage (top half on desktop/tablet, or active on mobile 'stage') */}
-          <div
-            className={`${
-              mobilePane === 'timeline' ? 'hidden md:flex' : 'flex'
-            } flex-col flex-[1.15] min-h-[240px]`}
-          >
-            <StageViewport
-              project={project}
-              assets={assets}
-              currentTimeMs={currentTimeMs}
-              isPlaying={isPlaying}
-              isLooping={isLooping}
-              selectedClipId={selectedClipId}
-              theme={theme}
-              canUndo={historyPast.length > 0}
-              canRedo={historyFuture.length > 0}
-              onTogglePlay={() => setIsPlaying((p) => !p)}
-              onToggleLoop={() => setIsLooping((l) => !l)}
-              onSeek={handleSeek}
-              onSelectClip={setSelectedClipId}
-              onDragClipPosition={handleDragStagePosition}
-              onToggleTheme={() =>
-                setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
-              }
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-            />
-          </div>
-
-          {/* Multi-Track Timeline (bottom half on desktop, or active on mobile 'timeline') */}
-          <div
-            className={`${
-              mobilePane === 'stage' ? 'hidden md:flex' : 'flex'
-            } flex-col flex-[0.95] min-h-[220px]`}
-          >
-            <TimelinePanel
-              project={project}
-              assets={assets}
-              currentTimeMs={currentTimeMs}
-              selectedClipId={selectedClipId}
-              onSeek={handleSeek}
-              onSelectClip={setSelectedClipId}
-              onUpdateClip={handleUpdateClip}
-              onSplitClip={handleSplitClip}
-              onDuplicateClip={handleDuplicateClip}
-              onDeleteClip={handleDeleteClip}
-              onToggleTrackFlag={handleToggleTrackFlag}
-              onMoveTrackOrder={handleMoveTrackOrder}
-              onAddTrack={handleAddTrack}
-              onExtendDuration={(durationMs) =>
-                commitProjectChange((prev) => ({...prev, durationMs}))
-              }
-            />
-          </div>
-        </div>
-
-        {/* Right Property & Keyframe Inspector */}
-        <div
-          className={`${
-            mobilePane === 'inspector' ? 'flex' : 'hidden'
-          } ${
-            tabletInspectorOpen ? 'md:flex' : 'md:hidden'
-          } lg:flex flex-col min-h-0 flex-1 lg:flex-none md:absolute md:right-0 md:top-0 md:bottom-0 md:z-20 md:w-[min(100%,320px)] lg:static lg:w-auto`}
-        >
-          <InspectorPanel
-            project={project}
-            assets={assets}
-            selectedClip={selectedClip}
-            currentTimeMs={currentTimeMs}
-            onUpdateProject={(patch) =>
-              commitProjectChange((prev) => ({...prev, ...patch}))
-            }
-            onUpdateClip={handleUpdateClip}
-            onOpenModal={setActiveModal}
-          />
-        </div>
+        <PlaybackWorkspace
+          ref={playbackRef}
+          project={project}
+          assets={assets}
+          theme={theme}
+          selectedClipId={selectedClipId}
+          canUndo={historyPast.length > 0}
+          canRedo={historyFuture.length > 0}
+          mobilePane={mobilePane}
+          tabletInspectorOpen={tabletInspectorOpen}
+          playheadRef={playheadRef}
+          onSelectClip={setSelectedClipId}
+          onDragClipPosition={handleDragStagePosition}
+          onToggleTheme={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onUpdateClip={handleUpdateClip}
+          onSplitClip={handleSplitClip}
+          onDuplicateClip={handleDuplicateClip}
+          onDeleteClip={handleDeleteClip}
+          onToggleTrackFlag={handleToggleTrackFlag}
+          onMoveTrackOrder={handleMoveTrackOrder}
+          onAddTrack={handleAddTrack}
+          onExtendDuration={(durationMs) =>
+            commitProjectChange((prev) => ({...prev, durationMs}))
+          }
+          onUpdateProject={(patch) =>
+            commitProjectChange((prev) => ({...prev, ...patch}))
+          }
+          onOpenModal={setActiveModal}
+        />
       </main>
 
       {/* Mobile Bottom Thumb-Accessible Tab Switcher (<= 10% viewport height) */}
@@ -961,22 +825,26 @@ export default function App() {
       </nav>
 
       {/* Dialog Modals (Export, Batch Subtitles, Project JSON, MCP Server) */}
-      <StudioModals
-        activeModal={activeModal}
-        project={project}
-        assets={assets}
-        storageKind={storageKind}
-        exportProgress={exportProgress}
-        onClose={() => setActiveModal('none')}
-        onStartExport={handleStartExport}
-        onUpdateProject={(nextProj) => commitProjectChange(() => nextProj)}
-        onImportBundleJson={handleImportBundleJson}
-        onExportBundleJson={handleExportBundleJson}
-        onExportBundleZip={handleExportBundleZip}
-        onImportBundleZip={handleImportBundleZip}
-        oversizedAssets={oversizedAssets}
-        onResetDemoProject={handleResetDemoProject}
-      />
+      {modalsMounted && (
+        <Suspense fallback={null}>
+          <StudioModals
+            activeModal={activeModal}
+            project={project}
+            assets={assets}
+            storageKind={storageKind}
+            exportProgress={exportProgress}
+            onClose={() => setActiveModal('none')}
+            onStartExport={handleStartExport}
+            onUpdateProject={(nextProj) => commitProjectChange(() => nextProj)}
+            onImportBundleJson={handleImportBundleJson}
+            onExportBundleJson={handleExportBundleJson}
+            onExportBundleZip={handleExportBundleZip}
+            onImportBundleZip={handleImportBundleZip}
+            oversizedAssets={oversizedAssets}
+            onResetDemoProject={handleResetDemoProject}
+          />
+        </Suspense>
+      )}
 
       <input
         ref={relinkInputRef}

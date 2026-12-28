@@ -99,7 +99,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="px-4 py-2 min-h-11 text-xs font-semibold text-white rounded-md cursor-pointer whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2"
           style={{backgroundColor: 'var(--accent-primary)'}}
         >
-          Export Video
+          <span className="sm:hidden">Export</span>
+          <span className="hidden sm:inline">Export Video</span>
         </button>
       </div>
     </header>

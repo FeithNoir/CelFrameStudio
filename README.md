@@ -160,7 +160,7 @@ flowchart LR
 | `src/App.tsx` | Shell, history, playback clock, import routing |
 | `src/components/` | Stage, timeline, inspector, media bin, modals |
 | `src/engine/storageAdapter.ts` | Persistence, JSON/ZIP bundles, relink |
-| `src/engine/exporter.ts` | Deterministic render and download |
+| `src/engine/exporter.ts` | Deterministic render and download; codecs load when an export starts |
 | `src/engine/audioEngine.ts` | Playback, looping, offline mix |
 | `src/engine/security.ts` | Magic bytes, `.m4a` brands, sanitization |
 | `docs/files/architecture.md` | Runtime contracts and change checklist |

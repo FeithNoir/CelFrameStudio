@@ -22,7 +22,7 @@ import type {
   StorageBackendKind,
 } from '../types/studio';
 import type {ActiveModalKind} from './TopBar';
-import {detectWebCodecsSupport} from '../engine/exporter';
+import {detectWebCodecsSupport} from '../engine/webCodecsSupport';
 import {
   MCP_RESOURCES,
   SQLITE_LOCAL_SCHEMA_SQL,
@@ -847,3 +847,5 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
     </div>
   );
 };
+
+export default StudioModals;

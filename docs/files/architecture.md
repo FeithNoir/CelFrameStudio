@@ -121,6 +121,7 @@ A future network MCP server must stay loopback-only (`127.0.0.1`) or `stdio`, re
 - Prefer OPFS for large binaries instead of Base64 in JSON.
 - Virtualize timeline clips horizontally for long sequences.
 - Yield during export; do not block the UI thread for the full frame loop.
+- Load WebM/GIF codecs and the MCP bridge on demand so the workstation shell stays interactive at startup.
 - Reuse workers and audio buffers instead of reallocating them per frame or per play event.
 - Persist projects with a short debounce; do not write IndexedDB on every pointer move beyond the existing history policy.
 

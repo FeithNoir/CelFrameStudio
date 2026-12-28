@@ -11,6 +11,9 @@ import {mixProjectAudioOffline} from './audioEngine';
 import {nameplateBox} from './framing';
 import {interpolateClipState} from './keyframeMath';
 import {sanitizeHtmlOverlay} from './security';
+import {detectWebCodecsSupport} from './webCodecsSupport';
+
+export {detectWebCodecsSupport};
 
 interface LoadedVisualMedia {
   kind: 'image' | 'video';
@@ -20,13 +23,6 @@ interface LoadedVisualMedia {
 }
 
 type DrawCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-
-export function detectWebCodecsSupport(): {video: boolean; audio: boolean} {
-  return {
-    video: typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined',
-    audio: typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined',
-  };
-}
 
 export function triggerBrowserDownload(url: string, filename: string): void {
   const anchor = document.createElement('a');
