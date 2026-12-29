@@ -38,7 +38,7 @@ Semantic states:
 
 **Zero-margin layout.** Spacing comes from flex/grid `gap` and internal `padding`. The global reset sets `margin: 0`. Do not reintroduce margin for layout.
 
-The shell is locked to `100dvh` and does not scroll the page. Panels scroll internally.
+The shell is locked to `100dvh` with `overflow: clip` and does not scroll the page. Panels scroll internally. Focusing an inspector field must not shift the top bar off-screen.
 
 ### Breakpoints
 
@@ -55,9 +55,9 @@ The top bar keeps one wordmark, section actions, and a single primary **Export V
 
 1. **Top bar** — identity, Stage / Subtitles / Project JSON / MCP Server, export.
 2. **Media & Font Bin** — import, search, filters, insert, delete, missing-asset relink, collapsible groups, and Add Effect.
-3. **Stage viewport** — scaled composition, selection, drag, safe guides, transport, and effect canvases drawn by `renderEffect()`.
+3. **Stage viewport** — scaled composition, selection, drag, safe guides, transport, and effect canvases drawn by `renderEffect()`. Below the `lg` breakpoint the transport stacks so Play and Loop stay fully visible.
 4. **Timeline** — tracks, virtualized clips, snap, zoom, Fit Sequence, truthful duration. Effect clips use an amber stripe and an `FX ·` label.
-5. **Inspector** — composition settings or clip transform, audio loop/fades, framing presets, nameplates, keyframes, subtitle/HTML editors, and per-effect parameters including seed, in-point, transparency, and source PNG.
+5. **Inspector** — composition settings or clip transform, audio loop/fades, framing presets, nameplates, keyframes, subtitle/HTML editors, and per-effect parameters including seed, in-point, transparency, source PNG, HUD safe margins, floor perspective, and ornament banner labels.
 6. **Modals** — export, batch subtitles, project JSON/ZIP, MCP inspector.
 
 Empty states teach the next action. Error and status banners always include a dismiss control.
@@ -94,12 +94,14 @@ Errors name the problem and the recovery. A project file dropped on the Media Bi
 
 Export resolution labels distinguish **Draft 720p** from the project’s full canvas size.
 
+Export progress uses `role="status"` and `aria-live="polite"`, with `data-export-status` and `data-export-percent` for the current phase.
+
 ## 9. Accessibility Floor
 
 - Keyboard: Space play/pause, arrows step frames, Ctrl/Cmd+Z undo/redo
 - Visible focus
 - Labels on icon-only buttons
-- 44 px minimum hit targets on the mobile transport and tab bar
+- 44 px minimum hit targets on the mobile transport, tab bar, and inspector boolean rows
 - Contrast: body text at least 4.5:1 against its surface
 
 ## 10. What Not to Do

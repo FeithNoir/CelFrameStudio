@@ -20,6 +20,7 @@ export function defaultEffectSpec(kind: EffectKind): EffectSpec {
       return {
         effect: kind,
         seed: DEFAULT_SEED,
+        transparentBackground: false,
         params: {
           text: 'ROLL CALL',
           subtitle: 'Episode 01',
@@ -40,9 +41,11 @@ export function defaultEffectSpec(kind: EffectKind): EffectSpec {
       return {
         effect: kind,
         seed: DEFAULT_SEED,
+        transparentBackground: false,
         params: {
           style: 'lava',
           intensity: 1,
+          perspective: true,
         },
       };
     case 'fx-backdrop':
@@ -84,6 +87,7 @@ export function defaultEffectSpec(kind: EffectKind): EffectSpec {
         transparentBackground: true,
         params: {
           style: 'border',
+          label: 'MANUSCRIPT',
         },
       };
     case 'overlay-fight-hud':
@@ -100,6 +104,7 @@ export function defaultEffectSpec(kind: EffectKind): EffectSpec {
           healthLeft: 100,
           healthRight: 100,
           round: 1,
+          safeArea: true,
         },
       };
   }
@@ -159,6 +164,7 @@ export function effectParamFields(kind: EffectKind): EffectParamField[] {
           ],
         },
         {key: 'intensity', label: 'Intensity', control: 'number', min: 0.2, max: 2, step: 0.05},
+        {key: 'perspective', label: 'Perspective floor', control: 'boolean'},
       ];
     case 'fx-backdrop':
       return [
@@ -210,6 +216,7 @@ export function effectParamFields(kind: EffectKind): EffectParamField[] {
             {value: 'clash', label: 'Clash Sparks'},
           ],
         },
+        {key: 'label', label: 'Banner Label', control: 'text'},
       ];
     case 'overlay-fight-hud':
       return [
@@ -229,6 +236,7 @@ export function effectParamFields(kind: EffectKind): EffectParamField[] {
         {key: 'healthLeft', label: 'Left Health', control: 'number', min: 0, max: 100, step: 1},
         {key: 'healthRight', label: 'Right Health', control: 'number', min: 0, max: 100, step: 1},
         {key: 'round', label: 'Round', control: 'number', min: 1, max: 9, step: 1},
+        {key: 'safeArea', label: 'Safe 9:16 margins', control: 'boolean'},
       ];
   }
 }
@@ -246,6 +254,8 @@ export function effectSupportsTransparency(kind: EffectKind): boolean {
     kind === 'emblem-3d' ||
     kind === 'fx-backdrop' ||
     kind === 'fx-particles' ||
+    kind === 'fx-floor-shader' ||
+    kind === 'title-fire-sweep' ||
     kind === 'card-parchment' ||
     kind === 'ornament-parchment' ||
     kind === 'overlay-fight-hud'

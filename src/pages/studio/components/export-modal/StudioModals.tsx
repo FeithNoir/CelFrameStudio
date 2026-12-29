@@ -373,6 +373,10 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
               {exportProgress.status !== 'idle' && (
                 <div
                   className="flex flex-col gap-2 p-3.5 rounded border"
+                  role="status"
+                  aria-live="polite"
+                  data-export-status={exportProgress.status}
+                  data-export-percent={exportProgress.percent}
                   style={{
                     backgroundColor: 'var(--bg-canvas)',
                     borderColor:

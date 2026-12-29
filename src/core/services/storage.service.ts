@@ -9,6 +9,8 @@ import type {
 } from '@core/models/studio.model';
 import {EMBED_ASSET_THRESHOLD_BYTES} from '@core/models/studio.model';
 import {createZipArchive, readZipArchive} from './zip-archive.service';
+import {sanitizeEffectSpec, sanitizeProjectEffects} from '../effects/effect-params';
+import type {EffectSpec} from '../models/effect.model';
 
 const DB_NAME = 'celframe_studio_v1';
 const DB_VERSION = 1;
@@ -77,7 +79,7 @@ const EffectSpecSchema = z.object({
   seed: z.number().optional(),
   sourceAssetId: z.string().optional(),
   transparentBackground: z.boolean().optional(),
-});
+}).transform((spec) => sanitizeEffectSpec(spec as EffectSpec));
 
 const AssetGroupSchema = z.object({
   id: z.string(),
@@ -343,7 +345,10 @@ export class WebStorageEngine implements StorageEngineAdapter {
     const result = await idbReq(tx.objectStore(STORE_PROJECTS).get(projectId));
     if (!result) return null;
     const project = result as Project;
-    return {...project, groups: Array.isArray(project.groups) ? project.groups : []};
+    return sanitizeProjectEffects({
+      ...project,
+      groups: Array.isArray(project.groups) ? project.groups : [],
+    });
   }
 
   async saveAsset(asset: AssetRecord, blob?: Blob): Promise<AssetRecord> {
@@ -588,7 +593,7 @@ export class WebStorageEngine implements StorageEngineAdapter {
       restoredAssets.push(saved);
     }
 
-    const project = {...parsed.project, groups: parsed.project.groups ?? []};
+    const project = sanitizeProjectEffects({...parsed.project, groups: parsed.project.groups ?? []});
     await this.saveProject(project);
     return {project, assets: restoredAssets};
   }
@@ -624,7 +629,7 @@ export class WebStorageEngine implements StorageEngineAdapter {
       restoredAssets.push(saved);
     }
 
-    const project = {...parsed.project, groups: parsed.project.groups ?? []};
+    const project = sanitizeProjectEffects({...parsed.project, groups: parsed.project.groups ?? []});
     await this.saveProject(project);
     return {project, assets: restoredAssets};
   }

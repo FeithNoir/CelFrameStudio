@@ -44,10 +44,18 @@ function motionForTemplate(template: string, p: number): {rx: number; ry: number
   }
 }
 
+function cameraDistanceForCanvas(width: number, height: number): number {
+  const aspect = width / Math.max(1, height);
+  if (aspect >= 1) return 4.2;
+  const landscapeAspect = 16 / 9;
+  return 4.2 * Math.max(1, Math.pow(landscapeAspect / Math.max(aspect, 0.2), 0.55));
+}
+
 async function ensureRuntime(width: number, height: number): Promise<ForgeRuntime> {
   if (runtime) {
     runtime.renderer.setSize(width, height, false);
     runtime.camera.aspect = width / Math.max(1, height);
+    runtime.camera.position.z = cameraDistanceForCanvas(width, height);
     runtime.camera.updateProjectionMatrix();
     return runtime;
   }
@@ -68,7 +76,7 @@ async function ensureRuntime(width: number, height: number): Promise<ForgeRuntim
       renderer.setClearColor(0x000000, 0);
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(38, width / Math.max(1, height), 0.1, 40);
-      camera.position.set(0, 0.15, 4.2);
+      camera.position.set(0, 0.15, cameraDistanceForCanvas(width, height));
       const group = new THREE.Group();
       scene.add(group);
       const ambient = new THREE.AmbientLight(0xffffff, 0.35);
@@ -136,24 +144,56 @@ function rebuildEmblem(rt: ForgeRuntime, source: CanvasImageSource | null, metal
   emblemTexture.needsUpdate = true;
   emblemTexture.colorSpace = THREE.SRGBColorSpace;
 
-  const layers = 7;
-  for (let i = 0; i < layers; i++) {
-    const geometry = new THREE.PlaneGeometry(1.7, 1.7);
-    const material = new THREE.MeshStandardMaterial({
-      map: emblemTexture,
-      color: 0xffffff,
-      metalness,
-      roughness: 0.28 + i * 0.04,
-      transparent: true,
-      opacity: i === layers - 1 ? 1 : 0.22,
-      alphaTest: 0.08,
-      emissive: new THREE.Color(0xff6b35),
-      emissiveIntensity: glow * (i === layers - 1 ? 0.35 : 0.08),
-      side: THREE.DoubleSide,
+  const faceMaterial = new THREE.MeshStandardMaterial({
+    map: emblemTexture,
+    color: 0xffffff,
+    metalness,
+    roughness: 0.28,
+    transparent: true,
+    opacity: 1,
+    alphaTest: 0.08,
+    emissive: new THREE.Color(0xff6b35),
+    emissiveIntensity: glow * 0.35,
+    side: THREE.DoubleSide,
+  });
+  const backMaterial = faceMaterial.clone();
+  backMaterial.opacity = 0.92;
+  const sideMaterial = new THREE.MeshStandardMaterial({
+    color: 0xc45a28,
+    metalness: Math.min(1, metalness + 0.08),
+    roughness: 0.34,
+    emissive: new THREE.Color(0xff6b35),
+    emissiveIntensity: glow * 0.16,
+  });
+
+  if (source) {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(1.72, 1.72, 0.16), sideMaterial);
+    group.add(plate);
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), faceMaterial);
+    front.position.z = 0.085;
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), backMaterial);
+    back.position.z = -0.085;
+    back.rotation.y = Math.PI;
+    group.add(front, back);
+  } else {
+    const shape = new THREE.Shape();
+    shape.absarc(0, 0, 0.92, 0, Math.PI * 2, false);
+    const geometry = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.16,
+      bevelEnabled: true,
+      bevelThickness: 0.025,
+      bevelSize: 0.02,
+      bevelSegments: 2,
     });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.z = (i - (layers - 1) / 2) * 0.045;
-    group.add(mesh);
+    geometry.center();
+    const body = new THREE.Mesh(geometry, sideMaterial);
+    group.add(body);
+    const front = new THREE.Mesh(new THREE.CircleGeometry(0.9, 48), faceMaterial);
+    front.position.z = 0.11;
+    const back = new THREE.Mesh(new THREE.CircleGeometry(0.9, 48), backMaterial);
+    back.position.z = -0.11;
+    back.rotation.y = Math.PI;
+    group.add(front, back);
   }
 }
 

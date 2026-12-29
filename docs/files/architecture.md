@@ -20,7 +20,7 @@ The application is a single-page React 19 + Vite 8 client. There is no applicati
 | Domain models | Project, clip, effect, asset-group, export, and bundle contracts | `src/core/models/*` |
 | Entities | Default project, tracks, clips, and starter asset groups | `src/core/entities/*` |
 | Timeline math | Keyframes, easing, CSS preset mirroring, timecode | `src/core/services/keyframe.service.ts` |
-| Effects | Shared Canvas/WebGL compositor used by preview and export | `src/core/effects/effect-renderer.ts`, `src/core/effects/effect-registry.ts` |
+| Effects | Shared Canvas/WebGL compositor used by preview and export | `src/core/effects/effect-renderer.ts`, `src/core/effects/effect-registry.ts`, `src/core/effects/effect-params.ts` |
 | Media security | Magic-byte validation, HTML/SVG sanitization | `src/core/services/security.service.ts` |
 | Persistence | IndexedDB metadata, OPFS/IndexedDB blobs, JSON/ZIP bundles | `src/core/services/storage.service.ts` |
 | Audio | Decode, waveform peaks, loop/fade playback, offline mix, headroom | `src/core/services/audio.service.ts`, `src/core/services/audio-mastering.service.ts` |
@@ -65,6 +65,7 @@ Effect clips map time as `localMs = projectTime - startTimeMs + inPointMs`. Stre
 - ZIP archives store `project.celframe.json` plus `assets/<id>_<filename>` entries.
 - Import marks any asset without binary data as **Missing Asset** and exposes **Relink File...**.
 - Zod schemas retain `groups`, `asset.groupId`, `Clip.effect`, and effect `inPointMs` so those fields survive save, export, and import.
+- `sanitizeEffectSpec()` drops unknown effect params, clamps numeric ranges, and restores registry defaults on load, JSON import, and ZIP import.
 
 ### Desktop / local mode (specified, not required for the web demo)
 
@@ -96,6 +97,8 @@ The visual playhead updates on `requestAnimationFrame`. React state is committed
 Preview (`StageViewport`) and export (`exporter.service.ts`) both draw `effect` clips through `renderEffect()`. Particle and shader noise uses the seeded mulberry32 PRNG from `EffectSpec.seed`. `Math.random()` is reserved for non-visual identifiers.
 
 Supported effect kinds: `title-impact`, `title-fire-sweep`, `fx-particles`, `fx-floor-shader`, `fx-backdrop`, `emblem-3d`, `card-parchment`, `ornament-parchment`, `overlay-fight-hud`.
+
+Effect drawing is canvas-aware. Type size uses `effectTypeSize()` so 9:16 titles stay readable. `title-impact` slam keeps the scaled string inside the frame. `title-fire-sweep` honors `transparentBackground`. `overlay-fight-hud` defaults to a 9:16 safe top inset. `card-parchment` wraps body copy. `ornament-parchment` banners read an editable `label`. `fx-floor-shader` can draw a perspective floor. `emblem-3d` pulls the camera back on portrait canvases and extrudes a solid mesh instead of stacked planes.
 
 Three.js loads through dynamic `import('three')` only when a 3D emblem is drawn. Preview and export reuse one WebGL renderer and call `dispose()` / `forceContextLoss()` when the last 3D clip leaves the project or a render finishes.
 
@@ -138,7 +141,8 @@ A future network MCP server must stay loopback-only (`127.0.0.1`) or `stdio`, re
 - Prefer OPFS for large binaries instead of Base64 in JSON.
 - Virtualize timeline clips horizontally for long sequences.
 - Yield during export; do not block the UI thread for the full frame loop.
-- Load WebM/GIF codecs, the MCP bridge, and Three.js on demand so the workstation shell stays interactive at startup.
+- Load the studio page, WebM/GIF codecs, the MCP bridge, and Three.js on demand so the workstation shell stays interactive at startup.
+- Keep the production entry chunk small by splitting React, icons, and Zod; Three.js remains a lazy chunk.
 - Reuse one effect scratch canvas, one WebGL renderer, workers, and audio buffers instead of reallocating them per frame or per play event.
 - Persist projects with a short debounce; do not write IndexedDB on every pointer move beyond the existing history policy.
 
@@ -151,7 +155,7 @@ Before merging a studio change:
 3. Load a custom duration such as 101 s and confirm the timeline shows `1m 41s`.
 4. Export at the project canvas size with looped BGM and confirm audio is present and not hard-clipped.
 5. Confirm WebCodecs fallback asks before rendering.
-6. Add an effect clip and confirm preview, PNG, GIF, and WebM share the same compositor output.
+6. Add an effect clip and confirm preview, PNG, GIF, and WebM share the same compositor output, including a 1080×1920 canvas with slam titles, HUD safe margins, and a 3D emblem.
 7. Create, collapse, reorder, and delete a Media Bin group; confirm assets return to Ungrouped.
 8. Check phone, tablet, and desktop layouts, including 44 px transport targets on small screens.
 9. Confirm light and dark themes keep the 60-30-10 token roles.

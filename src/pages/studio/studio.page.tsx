@@ -953,7 +953,7 @@ export default function StudioPage() {
 
   return (
     <div
-      className="h-dvh w-screen flex flex-col overflow-hidden"
+      className="h-dvh w-screen flex flex-col overflow-clip"
       style={{
         backgroundColor: 'var(--bg-canvas)',
         color: 'var(--text-primary)',

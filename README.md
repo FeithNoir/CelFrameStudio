@@ -39,11 +39,11 @@ The shipping runtime is local-first:
 
 | Area | What you get |
 | :--- | :--- |
-| **Stage** | 1920×1080 composition space, drag-to-place clips, safe guides, light/dark themes |
+| **Stage** | 16:9 and 9:16 canvases, drag-to-place clips, safe guides, light/dark themes |
 | **Media Bin** | Collapsible groups, drag-and-drop assignment, keyboard reorder, non-destructive group delete |
 | **Timeline** | Multi-track editing, snap, zoom, **Fit Sequence**, truthful custom durations such as `1m 41s` |
 | **Characters** | Framing presets and optional lower-third nameplates |
-| **Effects** | Impact titles, fire sweep, particles, floor shaders, backdrops, 3D emblems, parchment cards, ornaments, and fight HUDs |
+| **Effects** | Impact titles, fire sweep, particles, perspective floors, backdrops, extruded 3D emblems, wrapping parchment cards, labeled ornaments, and fight HUDs with 9:16 safe margins |
 | **Audio** | Waveforms, dialogue ducking, loop-to-sequence-end, fades, and **-1 dBTP** headroom |
 | **Subtitles** | Anime-styled cues, SRT/VTT import, custom fonts |
 | **Export** | WebCodecs WebM (VP9/VP8 + Opus), GIF, PNG frame; automatic download |
@@ -85,7 +85,7 @@ The demo stays usable when a browser blocks IndexedDB: the starter scene loads i
 
 1. **Import media** into the Media & Font Bin. Images, SVG, video, audio (including `.m4a`), fonts, and subtitles are accepted after signature checks. Organize files into collapsible groups.
 2. **Insert clips** at the playhead, then trim, split, or keyframe them on the timeline.
-3. **Add effects** from the Media Bin. Preview and export share the same `renderEffect()` compositor, including seeded particles and lazy-loaded 3D emblems.
+3. **Add effects** from the Media Bin. Preview and export share the same `renderEffect()` compositor, including seeded particles, lazy-loaded 3D emblems, and portrait-aware type and framing.
 4. **Frame characters** with Full Body, Half Body, or Bust presets, and optionally add a nameplate.
 5. **Mix audio**. Loop background music to the sequence end, set fades, and keep dialogue on its own track.
 6. **Export** at the project canvas size. Draft 720p remains available and is labeled as a draft.
@@ -171,6 +171,7 @@ flowchart LR
 | `src/core/models/` | Project, clip, effect, asset-group, and export contracts |
 | `src/core/entities/` | Starter project, tracks, clips, and asset-group factories |
 | `src/core/effects/` | Shared `renderEffect()` registry for preview and export |
+| `src/core/effects/effect-params.ts` | Per-effect param defaults, clamps, and import sanitization |
 | `src/core/services/storage.service.ts` | Persistence, JSON/ZIP bundles `1.2.0`, relink |
 | `src/core/services/exporter.service.ts` | Deterministic render and download; codecs load when an export starts |
 | `src/core/services/audio.service.ts` | Playback, looping, offline mix |

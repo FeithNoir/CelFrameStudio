@@ -533,14 +533,14 @@ export const StageViewport: React.FC<StageViewportProps> = ({
 
       {/* Transport & Timecode Bar */}
       <div
-        className="flex flex-col gap-2 px-3 py-2 border-t shrink-0 min-[560px]:flex-row min-[560px]:items-center min-[560px]:justify-between min-[560px]:gap-3 sm:px-4"
+        className="flex flex-col gap-2 px-3 py-2 border-t shrink-0 lg:flex-row lg:items-center lg:justify-between lg:gap-3 sm:px-4"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-hairline)',
         }}
       >
         {/* Tabular Timecode */}
-        <div className="flex items-center justify-center gap-2 font-mono-tabular text-[11px] sm:text-xs shrink-0 min-[560px]:justify-start">
+        <div className="flex items-center justify-center gap-2 font-mono-tabular text-[11px] sm:text-xs shrink-0 lg:justify-start">
           <span style={{color: 'var(--accent-primary)', fontWeight: 600}}>
             {formatTimecode(currentTimeMs, project.fps)}
           </span>
@@ -550,7 +550,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center justify-center gap-2 min-[560px]:contents">
+        <div className="flex items-center justify-center gap-2 lg:contents">
         {/* Playback Controls */}
         <div className="flex items-center justify-center gap-1.5 shrink-0">
           <button
@@ -594,7 +594,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             ) : (
               <Play className="w-3.5 h-3.5" />
             )}
-            <span className="hidden min-[560px]:inline">{isPlaying ? 'Pause' : 'Play'}</span>
+            <span className="hidden lg:inline">{isPlaying ? 'Pause' : 'Play'}</span>
           </button>
           <button
             type="button"

@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const rootDir = import.meta.dirname;
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -19,8 +21,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -36,10 +38,23 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
-        '@core': path.resolve(__dirname, 'src/core'),
-        '@shared': path.resolve(__dirname, 'src/shared'),
-        '@pages': path.resolve(__dirname, 'src/pages'),
+        '@': path.resolve(rootDir, '.'),
+        '@core': path.resolve(rootDir, 'src/core'),
+        '@shared': path.resolve(rootDir, 'src/shared'),
+        '@pages': path.resolve(rootDir, 'src/pages'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/')) {
+              return 'react';
+            }
+            if (id.includes('node_modules/lucide-react')) return 'icons';
+            if (id.includes('node_modules/zod')) return 'zod';
+          },
+        },
       },
     },
     server: {

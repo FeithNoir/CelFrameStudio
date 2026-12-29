@@ -12,6 +12,7 @@ import type {
 } from '@core/models/studio.model';
 import type {EffectParamValue} from '@core/models/effect.model';
 import {
+  defaultEffectSpec,
   effectNeedsSource,
   effectParamFields,
   effectSupportsTransparency,
@@ -420,6 +421,27 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       onChange={(e) => updateParam(e.target.value)}
                       className="h-11 w-full rounded border cursor-pointer"
                       style={{borderColor: 'var(--border-hairline)'}}
+                    />
+                  </label>
+                );
+              }
+              if (field.control === 'boolean') {
+                return (
+                  <label
+                    key={field.key}
+                    className="flex items-center justify-between gap-3 text-xs cursor-pointer min-h-11"
+                    style={{color: 'var(--text-muted)'}}
+                  >
+                    <span>{field.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={
+                        typeof value === 'boolean'
+                          ? value
+                          : Boolean(defaultEffectSpec(selectedClip.effect!.effect).params[field.key])
+                      }
+                      onChange={(e) => updateParam(e.target.checked)}
+                      className="accent-[#FF6B35] w-4 h-4"
                     />
                   </label>
                 );
