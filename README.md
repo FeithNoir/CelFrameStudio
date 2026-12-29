@@ -10,7 +10,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6.svg)](https://www.typescriptlang.org/)
 [![Author](https://img.shields.io/badge/Author-FeithNoir-141619.svg)](https://github.com/FeithNoir)
 
-Compose anime-style scenes, subtitles, keyframes, and mixed audio in the browser.  
+Compose anime-style scenes, subtitles, keyframes, effects, and mixed audio in the browser.  
 Export deterministic WebM, GIF, or PNG without sending the project to a server.
 
 [Features](#features) · [Quick start](#quick-start) · [Workflow](#workflow) · [Architecture](#architecture) · [Screenshots](#screenshots)
@@ -40,12 +40,14 @@ The shipping runtime is local-first:
 | Area | What you get |
 | :--- | :--- |
 | **Stage** | 1920×1080 composition space, drag-to-place clips, safe guides, light/dark themes |
+| **Media Bin** | Collapsible groups, drag-and-drop assignment, keyboard reorder, non-destructive group delete |
 | **Timeline** | Multi-track editing, snap, zoom, **Fit Sequence**, truthful custom durations such as `1m 41s` |
 | **Characters** | Framing presets and optional lower-third nameplates |
+| **Effects** | Impact titles, fire sweep, particles, floor shaders, backdrops, 3D emblems, parchment cards, ornaments, and fight HUDs |
 | **Audio** | Waveforms, dialogue ducking, loop-to-sequence-end, fades, and **-1 dBTP** headroom |
 | **Subtitles** | Anime-styled cues, SRT/VTT import, custom fonts |
 | **Export** | WebCodecs WebM (VP9/VP8 + Opus), GIF, PNG frame; automatic download |
-| **Storage** | OPFS + IndexedDB, JSON bundles, ZIP workspaces, missing-asset relink |
+| **Storage** | OPFS + IndexedDB, JSON bundles `1.2.0`, ZIP workspaces, missing-asset relink |
 | **Safety** | Magic-byte validation including `.m4a`, DOMPurify overlays, CSP |
 | **Automation** | In-process MCP-style tools with Zod validation |
 
@@ -81,11 +83,12 @@ The demo stays usable when a browser blocks IndexedDB: the starter scene loads i
 
 ## Workflow
 
-1. **Import media** into the Media & Font Bin. Images, SVG, video, audio (including `.m4a`), fonts, and subtitles are accepted after signature checks.
+1. **Import media** into the Media & Font Bin. Images, SVG, video, audio (including `.m4a`), fonts, and subtitles are accepted after signature checks. Organize files into collapsible groups.
 2. **Insert clips** at the playhead, then trim, split, or keyframe them on the timeline.
-3. **Frame characters** with Full Body, Half Body, or Bust presets, and optionally add a nameplate.
-4. **Mix audio**. Loop background music to the sequence end, set fades, and keep dialogue on its own track.
-5. **Export** at the project canvas size. Draft 720p remains available and is labeled as a draft.
+3. **Add effects** from the Media Bin. Preview and export share the same `renderEffect()` compositor, including seeded particles and lazy-loaded 3D emblems.
+4. **Frame characters** with Full Body, Half Body, or Bust presets, and optionally add a nameplate.
+5. **Mix audio**. Loop background music to the sequence end, set fades, and keep dialogue on its own track.
+6. **Export** at the project canvas size. Draft 720p remains available and is labeled as a draft.
 
 <details>
 <summary><strong>Keyboard shortcuts</strong></summary>
@@ -163,13 +166,16 @@ flowchart LR
 
 | Path | Role |
 | :--- | :--- |
-| `src/App.tsx` | Shell, history, playback clock, import routing |
-| `src/components/` | Stage, timeline, inspector, media bin, modals |
+| `src/pages/studio/studio.page.tsx` | Shell, history, playback clock, import routing |
+| `src/pages/studio/components/` | Stage, timeline, inspector, grouped media bin, modals |
+| `src/core/models/` | Project, clip, effect, asset-group, and export contracts |
+| `src/core/entities/` | Starter project, tracks, clips, and asset-group factories |
+| `src/core/effects/` | Shared `renderEffect()` registry for preview and export |
+| `src/core/services/storage.service.ts` | Persistence, JSON/ZIP bundles `1.2.0`, relink |
+| `src/core/services/exporter.service.ts` | Deterministic render and download; codecs load when an export starts |
+| `src/core/services/audio.service.ts` | Playback, looping, offline mix |
+| `src/core/services/security.service.ts` | Magic bytes, `.m4a` brands, sanitization |
 | `src/shared/NotFoundPage.tsx` | Demo 404 recovery screen |
-| `src/engine/storageAdapter.ts` | Persistence, JSON/ZIP bundles, relink |
-| `src/engine/exporter.ts` | Deterministic render and download; codecs load when an export starts |
-| `src/engine/audioEngine.ts` | Playback, looping, offline mix |
-| `src/engine/security.ts` | Magic bytes, `.m4a` brands, sanitization |
 | `docs/files/architecture.md` | Runtime contracts and change checklist |
 | `docs/files/design.md` | DORFic tokens, layout, and accessibility floor |
 

@@ -1,6 +1,6 @@
 # CelFrame Studio — Design Guidelines
 
-**Document Version:** 1.1.0  
+**Document Version:** 1.2.0  
 **Status:** Active  
 **Author:** [FeithNoir](https://github.com/FeithNoir)
 
@@ -54,10 +54,10 @@ The top bar keeps one wordmark, section actions, and a single primary **Export V
 ## 4. Workstation Regions
 
 1. **Top bar** — identity, Stage / Subtitles / Project JSON / MCP Server, export.
-2. **Media & Font Bin** — import, search, filters, insert, delete, missing-asset relink.
-3. **Stage viewport** — scaled composition, selection, drag, safe guides, transport.
-4. **Timeline** — tracks, virtualized clips, snap, zoom, Fit Sequence, truthful duration.
-5. **Inspector** — composition settings or clip transform, audio loop/fades, framing presets, nameplates, keyframes, subtitle/HTML editors.
+2. **Media & Font Bin** — import, search, filters, insert, delete, missing-asset relink, collapsible groups, and Add Effect.
+3. **Stage viewport** — scaled composition, selection, drag, safe guides, transport, and effect canvases drawn by `renderEffect()`.
+4. **Timeline** — tracks, virtualized clips, snap, zoom, Fit Sequence, truthful duration. Effect clips use an amber stripe and an `FX ·` label.
+5. **Inspector** — composition settings or clip transform, audio loop/fades, framing presets, nameplates, keyframes, subtitle/HTML editors, and per-effect parameters including seed, in-point, transparency, and source PNG.
 6. **Modals** — export, batch subtitles, project JSON/ZIP, MCP inspector.
 
 Empty states teach the next action. Error and status banners always include a dismiss control.

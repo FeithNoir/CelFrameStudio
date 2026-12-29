@@ -1,6 +1,6 @@
 # CelFrame Studio — Architecture Guidelines
 
-**Document Version:** 1.1.0  
+**Document Version:** 1.2.0  
 **Status:** Active  
 **Author:** [FeithNoir](https://github.com/FeithNoir)
 
@@ -16,16 +16,21 @@ The application is a single-page React 19 + Vite 8 client. There is no applicati
 
 | Layer | Responsibility | Primary modules |
 | :--- | :--- | :--- |
-| Shell | Theme, layout, history, playback clock, modal routing | `src/App.tsx`, `src/components/*` |
-| Domain types | Project, clip, asset, export, and bundle contracts | `src/types/studio.ts` |
-| Timeline math | Keyframes, easing, CSS preset mirroring, timecode | `src/engine/keyframeMath.ts` |
-| Media security | Magic-byte validation, HTML/SVG sanitization | `src/engine/security.ts` |
-| Persistence | IndexedDB metadata, OPFS/IndexedDB blobs, JSON/ZIP bundles | `src/engine/storageAdapter.ts` |
-| Audio | Decode, waveform peaks, loop/fade playback, offline mix, headroom | `src/engine/audioEngine.ts`, `src/engine/audioMastering.ts` |
-| Compositor / export | Deterministic frame render, WebCodecs, GIF, PNG, fallback | `src/engine/exporter.ts` |
-| Automation | Zod-validated MCP-style tools and resource reads | `src/engine/mcpBridge.ts` |
+| Shell | Theme, layout, history, playback clock, modal routing | `src/pages/studio/studio.page.tsx`, `src/pages/studio/components/*` |
+| Domain models | Project, clip, effect, asset-group, export, and bundle contracts | `src/core/models/*` |
+| Entities | Default project, tracks, clips, and starter asset groups | `src/core/entities/*` |
+| Timeline math | Keyframes, easing, CSS preset mirroring, timecode | `src/core/services/keyframe.service.ts` |
+| Effects | Shared Canvas/WebGL compositor used by preview and export | `src/core/effects/effect-renderer.ts`, `src/core/effects/effect-registry.ts` |
+| Media security | Magic-byte validation, HTML/SVG sanitization | `src/core/services/security.service.ts` |
+| Persistence | IndexedDB metadata, OPFS/IndexedDB blobs, JSON/ZIP bundles | `src/core/services/storage.service.ts` |
+| Audio | Decode, waveform peaks, loop/fade playback, offline mix, headroom | `src/core/services/audio.service.ts`, `src/core/services/audio-mastering.service.ts` |
+| Compositor / export | Deterministic frame render, WebCodecs, GIF, PNG, fallback | `src/core/services/exporter.service.ts` |
+| Automation | Zod-validated MCP-style tools and resource reads | `src/core/services/mcp-bridge.service.ts` |
+| Shared helpers | Seeded PRNG, easing, time formatting, drag MIME types | `src/shared/media/*`, `src/shared/utils/*` |
 
-UI components never write blobs directly. They call `storageEngine` or engine helpers and then update React state.
+UI components never write blobs directly. They call `storageEngine` or service helpers and then update React state.
+
+Path aliases: `@core/*`, `@shared/*`, `@pages/*`.
 
 ## 3. Project Graph
 
@@ -33,10 +38,13 @@ A project is a timed composition:
 
 - Canvas: `width`, `height`, `fps`, `durationMs`, background, optional transparency.
 - Tracks: background, character, subtitle, overlay, audio. Visual tracks use `zIndex`. Audio tracks sit at the bottom of the timeline.
-- Clips: timed instances with in/out points, a base transform, optional keyframes, optional subtitle/HTML payloads, and optional audio loop/fade fields.
-- Assets: imported or built-in media records. Binary payloads live in OPFS when available, otherwise in the IndexedDB blob store.
+- Clips: timed instances with in/out points, a base transform, optional keyframes, optional subtitle/HTML payloads, optional audio loop/fade fields, and optional `effect` specs when `kind` is `effect`.
+- Assets: imported or built-in media records. Binary payloads live in OPFS when available, otherwise in the IndexedDB blob store. Optional `groupId` assigns the asset to a Media Bin group.
+- Groups: `{id, name, collapsed, order}` stored on the project. Deleting a group returns its assets to Ungrouped and never deletes media.
 
 The playhead is the single clock. Preview interpolation, audio scheduling, and export all evaluate clip state at an absolute project time in milliseconds.
+
+Effect clips map time as `localMs = projectTime - startTimeMs + inPointMs`. Stretching clip duration scales the animation.
 
 ## 4. Local-First Storage
 
@@ -51,15 +59,16 @@ The playhead is the single clock. Preview interpolation, audio scheduling, and e
 
 ### Portable exchange
 
-- `.celframe.json` schema `1.1.0` remains readable for `1.0.0` bundles.
+- `.celframe.json` schema `1.2.0` remains readable for `1.0.0` and `1.1.0` bundles.
 - Inline Base64 embedding is capped at **4 MiB** per asset.
 - Assets above that threshold are never dropped silently. Export presents a choice: external references, audio compression, or a self-contained `.zip`.
 - ZIP archives store `project.celframe.json` plus `assets/<id>_<filename>` entries.
 - Import marks any asset without binary data as **Missing Asset** and exposes **Relink File...**.
+- Zod schemas retain `groups`, `asset.groupId`, `Clip.effect`, and effect `inPointMs` so those fields survive save, export, and import.
 
 ### Desktop / local mode (specified, not required for the web demo)
 
-SQLite in WAL mode with `PRAGMA foreign_keys = ON`, relative workspace paths, and SHA-256 deduplication. The SQL contract is published in the MCP modal and `mcpBridge.ts`.
+SQLite in WAL mode with `PRAGMA foreign_keys = ON`, relative workspace paths, and SHA-256 deduplication. The SQL contract is published in the MCP modal and `mcp-bridge.service.ts`.
 
 ## 5. Media Ingress
 
@@ -82,11 +91,17 @@ Every imported file is classified by magic bytes, not by extension alone.
 
 The visual playhead updates on `requestAnimationFrame`. React state is committed at roughly 60 Hz with a 16 ms gate so inspector and timeline stay truthful without redundant renders.
 
-## 7. Deterministic Export
+## 7. Effects and Deterministic Export
+
+Preview (`StageViewport`) and export (`exporter.service.ts`) both draw `effect` clips through `renderEffect()`. Particle and shader noise uses the seeded mulberry32 PRNG from `EffectSpec.seed`. `Math.random()` is reserved for non-visual identifiers.
+
+Supported effect kinds: `title-impact`, `title-fire-sweep`, `fx-particles`, `fx-floor-shader`, `fx-backdrop`, `emblem-3d`, `card-parchment`, `ornament-parchment`, `overlay-fight-hud`.
+
+Three.js loads through dynamic `import('three')` only when a 3D emblem is drawn. Preview and export reuse one WebGL renderer and call `dispose()` / `forceContextLoss()` when the last 3D clip leaves the project or a render finishes.
 
 Export is frame-accurate, not a screen recording of the live preview.
 
-1. Fonts and required visual assets are loaded into a media cache.
+1. Fonts and required visual assets are loaded into a media cache, including `effect.sourceAssetId`.
 2. Each frame is composited onto an `OffscreenCanvas` when the browser supports it.
 3. WebM uses WebCodecs `VideoEncoder` (VP9, then VP8) and `AudioEncoder` (Opus) through `webm-muxer`.
 4. GIF encoding can run palette quantization in a worker.
@@ -123,8 +138,8 @@ A future network MCP server must stay loopback-only (`127.0.0.1`) or `stdio`, re
 - Prefer OPFS for large binaries instead of Base64 in JSON.
 - Virtualize timeline clips horizontally for long sequences.
 - Yield during export; do not block the UI thread for the full frame loop.
-- Load WebM/GIF codecs and the MCP bridge on demand so the workstation shell stays interactive at startup.
-- Reuse workers and audio buffers instead of reallocating them per frame or per play event.
+- Load WebM/GIF codecs, the MCP bridge, and Three.js on demand so the workstation shell stays interactive at startup.
+- Reuse one effect scratch canvas, one WebGL renderer, workers, and audio buffers instead of reallocating them per frame or per play event.
 - Persist projects with a short debounce; do not write IndexedDB on every pointer move beyond the existing history policy.
 
 ## 11. Change Checklist
@@ -136,5 +151,7 @@ Before merging a studio change:
 3. Load a custom duration such as 101 s and confirm the timeline shows `1m 41s`.
 4. Export at the project canvas size with looped BGM and confirm audio is present and not hard-clipped.
 5. Confirm WebCodecs fallback asks before rendering.
-6. Check phone, tablet, and desktop layouts, including 44 px transport targets on small screens.
-7. Confirm light and dark themes keep the 60-30-10 token roles.
+6. Add an effect clip and confirm preview, PNG, GIF, and WebM share the same compositor output.
+7. Create, collapse, reorder, and delete a Media Bin group; confirm assets return to Ungrouped.
+8. Check phone, tablet, and desktop layouts, including 44 px transport targets on small screens.
+9. Confirm light and dark themes keep the 60-30-10 token roles.

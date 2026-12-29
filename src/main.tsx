@@ -1,5 +1,5 @@
 import {createRoot} from 'react-dom/client';
-import App from './App.tsx';
+import StudioPage from './pages/studio/studio.page';
 import {NotFoundPage} from './shared/NotFoundPage';
 import './index.css';
 
@@ -12,4 +12,4 @@ if (!root) {
   throw new Error('CelFrame Studio could not find the root element.');
 }
 
-createRoot(root).render(isStudioPath(window.location.pathname) ? <App /> : <NotFoundPage />);
+createRoot(root).render(isStudioPath(window.location.pathname) ? <StudioPage /> : <NotFoundPage />);
