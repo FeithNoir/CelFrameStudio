@@ -22,7 +22,9 @@ export function sanitizeEffectSpec(spec: EffectSpec): EffectSpec {
       continue;
     }
     if (field.control === 'boolean') {
-      params[field.key] = typeof raw === 'boolean' ? raw : raw === 'true' || raw === 1;
+      if (typeof raw === 'boolean') params[field.key] = raw;
+      else if (raw === 'true' || raw === 1 || raw === '1') params[field.key] = true;
+      else if (raw === 'false' || raw === 0 || raw === '0') params[field.key] = false;
       continue;
     }
     if (field.control === 'select') {

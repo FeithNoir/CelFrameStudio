@@ -65,7 +65,7 @@ Effect clips map time as `localMs = projectTime - startTimeMs + inPointMs`. Stre
 - ZIP archives store `project.celframe.json` plus `assets/<id>_<filename>` entries.
 - Import marks any asset without binary data as **Missing Asset** and exposes **Relink File...**.
 - Zod schemas retain `groups`, `asset.groupId`, `Clip.effect`, and effect `inPointMs` so those fields survive save, export, and import.
-- `sanitizeEffectSpec()` drops unknown effect params, clamps numeric ranges, and restores registry defaults on load, JSON import, and ZIP import.
+- `sanitizeEffectSpec()` drops unknown effect params, clamps numeric ranges, and restores registry defaults on load, JSON import, and ZIP import. Invalid booleans keep the effect default instead of collapsing to `false`.
 
 ### Desktop / local mode (specified, not required for the web demo)
 
@@ -98,7 +98,7 @@ Preview (`StageViewport`) and export (`exporter.service.ts`) both draw `effect` 
 
 Supported effect kinds: `title-impact`, `title-fire-sweep`, `fx-particles`, `fx-floor-shader`, `fx-backdrop`, `emblem-3d`, `card-parchment`, `ornament-parchment`, `overlay-fight-hud`.
 
-Effect drawing is canvas-aware. Type size uses `effectTypeSize()` so 9:16 titles stay readable. `title-impact` slam keeps the scaled string inside the frame. `title-fire-sweep` honors `transparentBackground`. `overlay-fight-hud` defaults to a 9:16 safe top inset. `card-parchment` wraps body copy. `ornament-parchment` banners read an editable `label`. `fx-floor-shader` can draw a perspective floor. `emblem-3d` pulls the camera back on portrait canvases and extrudes a solid mesh instead of stacked planes.
+Effect drawing is canvas-aware. Type size uses `effectTypeSize()` so 9:16 titles stay readable. `title-impact` slam keeps the scaled string inside the frame. `title-fire-sweep` honors `transparentBackground`, uses a lighter additive sweep when the background is transparent, and exposes a Top / Center / Bottom text anchor. `overlay-fight-hud` defaults to a 9:16 safe top inset. `card-parchment` wraps body copy. `ornament-parchment` banners read an editable `label`. `fx-floor-shader` can draw a perspective floor. `emblem-3d` pulls the camera back on portrait canvases and extrudes a solid mesh instead of stacked planes.
 
 Three.js loads through dynamic `import('three')` only when a 3D emblem is drawn. Preview and export reuse one WebGL renderer and call `dispose()` / `forceContextLoss()` when the last 3D clip leaves the project or a render finishes.
 
@@ -106,7 +106,7 @@ Export is frame-accurate, not a screen recording of the live preview.
 
 1. Fonts and required visual assets are loaded into a media cache, including `effect.sourceAssetId`.
 2. Each frame is composited onto an `OffscreenCanvas` when the browser supports it.
-3. WebM uses WebCodecs `VideoEncoder` (VP9, then VP8) and `AudioEncoder` (Opus) through `webm-muxer`.
+3. WebM uses WebCodecs `VideoEncoder` (VP9, then VP8) and `AudioEncoder` (Opus) through `webm-muxer`. Alpha WebM is used only when the browser reports `alpha: 'keep'` support; otherwise export stops and asks for GIF/PNG or a WebM without alpha.
 4. GIF encoding can run palette quantization in a worker.
 5. PNG export writes the current playhead frame.
 6. Completed files download automatically. A **Download Again** link remains available.
@@ -155,7 +155,7 @@ Before merging a studio change:
 3. Load a custom duration such as 101 s and confirm the timeline shows `1m 41s`.
 4. Export at the project canvas size with looped BGM and confirm audio is present and not hard-clipped.
 5. Confirm WebCodecs fallback asks before rendering.
-6. Add an effect clip and confirm preview, PNG, GIF, and WebM share the same compositor output, including a 1080×1920 canvas with slam titles, HUD safe margins, and a 3D emblem.
+6. Add an effect clip and confirm preview, PNG, GIF, and WebM share the same compositor output, including 1080×1920 and 1080×1080 canvases with slam titles, fire-sweep anchors, HUD safe margins, and a 3D emblem.
 7. Create, collapse, reorder, and delete a Media Bin group; confirm assets return to Ungrouped.
 8. Check phone, tablet, and desktop layouts, including 44 px transport targets on small screens.
 9. Confirm light and dark themes keep the 60-30-10 token roles.

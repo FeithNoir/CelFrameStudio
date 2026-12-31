@@ -578,15 +578,32 @@ export async function runStudioExport(
 
     if (codecs.video) {
       let chosenCodec: 'vp09.00.10.08' | 'vp8' = 'vp09.00.10.08';
+      const alphaMode = options.alphaChannel ? 'keep' : 'discard';
       const vp9Check = await VideoEncoder.isConfigSupported({
         codec: 'vp09.00.10.08',
         width: options.width,
         height: options.height,
         bitrate: options.videoBitrateKbps * 1000,
         framerate: options.fps,
+        alpha: alphaMode,
       });
       if (!vp9Check.supported) {
         chosenCodec = 'vp8';
+        const vp8Check = await VideoEncoder.isConfigSupported({
+          codec: 'vp8',
+          width: options.width,
+          height: options.height,
+          bitrate: options.videoBitrateKbps * 1000,
+          framerate: options.fps,
+          alpha: alphaMode,
+        });
+        if (!vp8Check.supported) {
+          throw new Error(
+            options.alphaChannel
+              ? 'This browser cannot encode WebM with alpha. Export a GIF or PNG with transparency, or turn off Preserve alpha transparency.'
+              : 'This browser cannot encode WebM with the selected settings.'
+          );
+        }
       }
 
       let audioBuffer: AudioBuffer | null = null;

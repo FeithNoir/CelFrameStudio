@@ -24,6 +24,7 @@ export function defaultEffectSpec(kind: EffectKind): EffectSpec {
         params: {
           text: 'ROLL CALL',
           subtitle: 'Episode 01',
+          anchor: 'center',
         },
       };
     case 'fx-particles':
@@ -134,6 +135,16 @@ export function effectParamFields(kind: EffectKind): EffectParamField[] {
       return [
         {key: 'text', label: 'Title', control: 'text'},
         {key: 'subtitle', label: 'Subtitle', control: 'text'},
+        {
+          key: 'anchor',
+          label: 'Text Position',
+          control: 'select',
+          options: [
+            {value: 'top', label: 'Top'},
+            {value: 'center', label: 'Center'},
+            {value: 'bottom', label: 'Bottom'},
+          ],
+        },
       ];
     case 'fx-particles':
       return [

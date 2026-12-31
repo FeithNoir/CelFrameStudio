@@ -39,11 +39,11 @@ The shipping runtime is local-first:
 
 | Area | What you get |
 | :--- | :--- |
-| **Stage** | 16:9 and 9:16 canvases, drag-to-place clips, safe guides, light/dark themes |
+| **Stage** | 16:9, 9:16, and 1:1 canvases, drag-to-place clips, safe guides, light/dark themes |
 | **Media Bin** | Collapsible groups, drag-and-drop assignment, keyboard reorder, non-destructive group delete |
 | **Timeline** | Multi-track editing, snap, zoom, **Fit Sequence**, truthful custom durations such as `1m 41s` |
 | **Characters** | Framing presets and optional lower-third nameplates |
-| **Effects** | Impact titles, fire sweep, particles, perspective floors, backdrops, extruded 3D emblems, wrapping parchment cards, labeled ornaments, and fight HUDs with 9:16 safe margins |
+| **Effects** | Impact titles, fire sweep with text anchors, particles, perspective floors, backdrops, extruded 3D emblems, wrapping parchment cards, labeled ornaments, and fight HUDs with 9:16 safe margins |
 | **Audio** | Waveforms, dialogue ducking, loop-to-sequence-end, fades, and **-1 dBTP** headroom |
 | **Subtitles** | Anime-styled cues, SRT/VTT import, custom fonts |
 | **Export** | WebCodecs WebM (VP9/VP8 + Opus), GIF, PNG frame; automatic download |
