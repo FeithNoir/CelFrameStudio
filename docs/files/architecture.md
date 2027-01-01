@@ -38,7 +38,7 @@ A project is a timed composition:
 
 - Canvas: `width`, `height`, `fps`, `durationMs`, background, optional transparency.
 - Tracks: background, character, subtitle, overlay, audio. Visual tracks use `zIndex`. Audio tracks sit at the bottom of the timeline.
-- Clips: timed instances with in/out points, a base transform, optional keyframes, optional subtitle/HTML payloads, optional audio loop/fade fields, and optional `effect` specs when `kind` is `effect`.
+- Clips: timed instances with in/out points, a base transform, optional keyframes, optional subtitle/HTML payloads, optional audio loop/fade fields, optional `poseKeys` for character image sequences, and optional `effect` specs when `kind` is `effect`.
 - Assets: imported or built-in media records. Binary payloads live in OPFS when available, otherwise in the IndexedDB blob store. Optional `groupId` assigns the asset to a Media Bin group.
 - Groups: `{id, name, collapsed, order}` stored on the project. Deleting a group returns its assets to Ungrouped and never deletes media.
 
@@ -64,7 +64,9 @@ Effect clips map time as `localMs = projectTime - startTimeMs + inPointMs`. Stre
 - Assets above that threshold are never dropped silently. Export presents a choice: external references, audio compression, or a self-contained `.zip`.
 - ZIP archives store `project.celframe.json` plus `assets/<id>_<filename>` entries.
 - Import marks any asset without binary data as **Missing Asset** and exposes **Relink File...**.
-- Zod schemas retain `groups`, `asset.groupId`, `Clip.effect`, and effect `inPointMs` so those fields survive save, export, and import.
+- Zod schemas retain `groups`, `asset.groupId`, `Clip.effect`, effect `inPointMs`, and optional `poseKeys` so those fields survive save, export, and import.
+- Track flags `muted`, `solo`, `locked`, and `visible` default on import when omitted. `cssPresetDurationMs` defaults to 400 ms and `0` is accepted for clips with no CSS preset or for audio, then normalized.
+- Import errors name the clip or track and the expected correction instead of dumping raw Zod JSON.
 - `sanitizeEffectSpec()` drops unknown effect params, clamps numeric ranges, and restores registry defaults on load, JSON import, and ZIP import. Invalid booleans keep the effect default instead of collapsing to `false`.
 
 ### Desktop / local mode (specified, not required for the web demo)
@@ -89,6 +91,7 @@ Every imported file is classified by magic bytes, not by extension alone.
 - Fade-in, fade-out, and loop crossfade values shape clip gain.
 - Dialogue ducking remains keyframe-driven through the `volume` transform channel.
 - Preview and export both apply master headroom targeting approximately **-1.0 dBTP**.
+- If an audio clip cannot be fetched or decoded, export continues and surfaces a warning that names the skipped clip.
 
 The visual playhead updates on `requestAnimationFrame`. React state is committed at roughly 60 Hz with a 16 ms gate so inspector and timeline stay truthful without redundant renders.
 
@@ -106,10 +109,13 @@ Export is frame-accurate, not a screen recording of the live preview.
 
 1. Fonts and required visual assets are loaded into a media cache, including `effect.sourceAssetId`.
 2. Each frame is composited onto an `OffscreenCanvas` when the browser supports it.
-3. WebM uses WebCodecs `VideoEncoder` (VP9, then VP8) and `AudioEncoder` (Opus) through `webm-muxer`. Alpha WebM is used only when the browser reports `alpha: 'keep'` support; otherwise export stops and asks for GIF/PNG or a WebM without alpha.
-4. GIF encoding can run palette quantization in a worker.
-5. PNG export writes the current playhead frame.
-6. Completed files download automatically. A **Download Again** link remains available.
+3. WebM uses WebCodecs `VideoEncoder` (selectable VP9/VP8, preferring hardware) and `AudioEncoder` (Opus) through `webm-muxer` `StreamTarget`. Audio and video are encoded in timestamp order. The encoder waits while `encodeQueueSize` exceeds 6. Encoder callback errors reject the export instead of throwing outside the render `try/catch`.
+4. MP4 uses WebCodecs H.264 (`avc` format) and AAC when the browser supports them. If H.264 or AAC is unavailable, export stops and suggests WebM, GIF, or a PNG sequence.
+5. GIF encoding can run palette quantization in a worker.
+6. PNG export writes the current playhead frame, or a ZIP of every frame in the selected range.
+7. Export can cover a time range, split WebM/MP4 into 15 s or 30 s parts, and cancel through an `AbortSignal`. Progress reports encoded frames and a distinct finalizing phase. A stall longer than 45 seconds fails with a recoverable error.
+8. Static image filters are cached for the duration of a render. The compositor reuses one track map for the export session.
+9. Completed files download automatically. A **Download Again** link remains available.
 
 If WebCodecs is missing, export stops and asks for confirmation before the `MediaRecorder` fallback. The fallback attaches a mixed audio track whenever the browser can capture one. A video-only fallback is labeled as such.
 
@@ -137,7 +143,8 @@ A future network MCP server must stay loopback-only (`127.0.0.1`) or `stdio`, re
 
 ## 10. Performance Rules
 
-- Keep compositing deterministic and cache decoded media for the duration of a render.
+- Keep compositing deterministic and cache decoded media and static filtered sprites for the duration of a render.
+- Bound WebCodecs encode queues; do not submit thousands of uncompressed frames ahead of the encoder.
 - Prefer OPFS for large binaries instead of Base64 in JSON.
 - Virtualize timeline clips horizontally for long sequences.
 - Yield during export; do not block the UI thread for the full frame loop.
@@ -154,8 +161,9 @@ Before merging a studio change:
 2. Export and re-import a bundle that contains a `> 4 MiB` asset; confirm the warning and relink flow.
 3. Load a custom duration such as 101 s and confirm the timeline shows `1m 41s`.
 4. Export at the project canvas size with looped BGM and confirm audio is present and not hard-clipped.
-5. Confirm WebCodecs fallback asks before rendering.
-6. Add an effect clip and confirm preview, PNG, GIF, and WebM share the same compositor output, including 1080×1920 and 1080×1080 canvases with slam titles, fire-sweep anchors, HUD safe margins, and a 3D emblem.
-7. Create, collapse, reorder, and delete a Media Bin group; confirm assets return to Ungrouped.
-8. Check phone, tablet, and desktop layouts, including 44 px transport targets on small screens.
-9. Confirm light and dark themes keep the 60-30-10 token roles.
+5. Confirm WebCodecs fallback asks before rendering. Confirm cancel stops a running export, and that a short range WebM still contains video and audio.
+6. Import a JSON bundle that omits track `solo` and uses `cssPresetDurationMs: 0` on an audio clip; confirm it loads.
+7. Add an effect clip and confirm preview, PNG, GIF, and WebM share the same compositor output, including 1080×1920 and 1080×1080 canvases with slam titles, fire-sweep anchors, HUD safe margins, and a 3D emblem.
+8. Create, collapse, reorder, and delete a Media Bin group; confirm assets return to Ungrouped.
+9. Check phone, tablet, and desktop layouts, including 44 px transport targets on small screens.
+10. Confirm light and dark themes keep the 60-30-10 token roles.

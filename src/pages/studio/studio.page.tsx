@@ -24,6 +24,7 @@ import {applyThemeClass} from '@core/services/theme.service';
 import {storageEngine} from '@core/services/storage.service';
 import {looksLikeProjectBundleFile, sanitizeSvgMarkup, validateMediaMagicBytes} from '@core/services/security.service';
 import {extractAudioPeaks, timelineAudioEngine} from '@core/services/audio.service';
+import {collapseTrackPoses, mergeClipWithNext} from '@core/services/pose.service';
 import {DEFAULT_TRANSFORM, parseSrtOrVtt} from '@core/services/keyframe.service';
 import {TopBar, type ActiveModalKind} from '@pages/studio/components/top-toolbar/TopBar';
 import {AssetBin} from '@pages/studio/components/asset-bin/AssetBin';
@@ -55,6 +56,7 @@ export default function StudioPage() {
   const playbackRef = useRef<PlaybackWorkspaceHandle | null>(null);
   const playheadRef = useRef(0);
   const persistenceRef = useRef(true);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   const [historyPast, setHistoryPast] = useState<Project[]>([]);
   const [historyFuture, setHistoryFuture] = useState<Project[]>([]);
@@ -760,6 +762,30 @@ export default function StudioPage() {
     if (selectedClipId === clipId) setSelectedClipId(null);
   };
 
+  const handleMergeClip = (clipId: string) => {
+    const merged = mergeClipWithNext(project, clipId);
+    if (!merged) {
+      setImportNotice('Merge needs a contiguous clip of the same kind on this track.');
+      return;
+    }
+    commitProjectChange(() => merged);
+    setImportNotice('Merged the selected clip with the next contiguous clip.');
+  };
+
+  const handleCollapsePoses = (clipId: string) => {
+    const clip = project.clips.find((item) => item.id === clipId);
+    if (!clip) return;
+    const collapsed = collapseTrackPoses(project, clip.trackId);
+    if (!collapsed) {
+      setImportNotice('Collapse poses needs contiguous image clips on the same track.');
+      return;
+    }
+    const poseClip = collapsed.clips.find((item) => item.poseKeys?.length);
+    commitProjectChange(() => collapsed);
+    if (poseClip) setSelectedClipId(poseClip.id);
+    setImportNotice('Collapsed contiguous pose clips into one pose sequence.');
+  };
+
   const handleToggleTrackFlag = (
     trackId: string,
     flag: 'muted' | 'solo' | 'locked' | 'visible'
@@ -817,8 +843,15 @@ export default function StudioPage() {
 
   const handleStartExport = async (options: ExportOptions) => {
     playbackRef.current?.pause();
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     const {runStudioExport} = await import('@core/services/exporter.service');
-    await runStudioExport(project, assets, options, playheadRef.current, setExportProgress);
+    await runStudioExport(project, assets, options, playheadRef.current, setExportProgress, controller.signal);
+  };
+
+  const handleCancelExport = () => {
+    exportAbortRef.current?.abort();
   };
 
   const downloadBlob = (blob: Blob, filename: string) => {
@@ -1029,6 +1062,8 @@ export default function StudioPage() {
           onSplitClip={handleSplitClip}
           onDuplicateClip={handleDuplicateClip}
           onDeleteClip={handleDeleteClip}
+          onMergeClip={handleMergeClip}
+          onCollapsePoses={handleCollapsePoses}
           onToggleTrackFlag={handleToggleTrackFlag}
           onMoveTrackOrder={handleMoveTrackOrder}
           onAddTrack={handleAddTrack}
@@ -1089,6 +1124,7 @@ export default function StudioPage() {
             exportProgress={exportProgress}
             onClose={() => setActiveModal('none')}
             onStartExport={handleStartExport}
+            onCancelExport={handleCancelExport}
             onUpdateProject={(nextProj) => commitProjectChange(() => nextProj)}
             onImportBundleJson={handleImportBundleJson}
             onExportBundleJson={handleExportBundleJson}

@@ -17,6 +17,7 @@ import type {
   ExportFormat,
   ExportOptions,
   ExportProgress,
+  ExportVideoCodec,
   OversizedAssetInfo,
   Project,
   StorageBackendKind,
@@ -38,6 +39,7 @@ interface StudioModalsProps {
   exportProgress: ExportProgress;
   onClose: () => void;
   onStartExport: (options: ExportOptions) => void;
+  onCancelExport: () => void;
   onUpdateProject: (project: Project) => void;
   onImportBundleJson: (jsonText: string) => Promise<void>;
   onExportBundleJson: (mode: BundleExportMode) => Promise<void>;
@@ -65,6 +67,7 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   exportProgress,
   onClose,
   onStartExport,
+  onCancelExport,
   onUpdateProject,
   onImportBundleJson,
   onExportBundleJson,
@@ -80,6 +83,12 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   const [bitrateKbps, setBitrateKbps] = useState<number>(4500);
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
   const [alphaChannel, setAlphaChannel] = useState<boolean>(project.transparentStage);
+  const [videoCodec, setVideoCodec] = useState<ExportVideoCodec>('auto');
+  const [keyframeIntervalSec, setKeyframeIntervalSec] = useState<number>(2);
+  const [rangeMode, setRangeMode] = useState<'full' | 'custom'>('full');
+  const [rangeStartSec, setRangeStartSec] = useState<number>(0);
+  const [rangeEndSec, setRangeEndSec] = useState<number>(project.durationMs / 1000);
+  const [segmentDurationSec, setSegmentDurationSec] = useState<number>(0);
 
   const [srtInput, setSrtInput] = useState<string>(SAMPLE_SRT);
   const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
@@ -94,7 +103,8 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   useEffect(() => {
     setResolution(`${project.width}x${project.height}`);
     setFps(project.fps);
-  }, [project.width, project.height, project.fps]);
+    setRangeEndSec(project.durationMs / 1000);
+  }, [project.width, project.height, project.fps, project.durationMs]);
 
   const [selectedResource, setSelectedResource] = useState<string>(
     'studio://project/current'
@@ -111,6 +121,30 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
   const [outW, outH] = resolution.split('x').map(Number);
   const isDraft720 = outW === 1280 && outH === 720 && (project.width !== 1280 || project.height !== 720);
   const isFullNative = outW === project.width && outH === project.height;
+  const videoFormat = format === 'webm' || format === 'mp4';
+  const exporting =
+    exportProgress.status === 'preparing' ||
+    exportProgress.status === 'rendering' ||
+    exportProgress.status === 'muxing';
+
+  const buildExportOptions = (allowSilentFallback = false): ExportOptions => ({
+    format,
+    fps,
+    width: outW,
+    height: outH,
+    videoBitrateKbps: bitrateKbps,
+    includeAudio: videoFormat ? includeAudio : false,
+    alphaChannel,
+    allowSilentFallback,
+    videoCodec: format === 'mp4' ? 'avc' : videoCodec,
+    keyframeIntervalSec,
+    rangeStartMs: rangeMode === 'custom' ? Math.max(0, Math.round(rangeStartSec * 1000)) : 0,
+    rangeEndMs:
+      rangeMode === 'custom'
+        ? Math.min(project.durationMs, Math.round(rangeEndSec * 1000))
+        : project.durationMs,
+    segmentDurationMs: segmentDurationSec > 0 ? Math.round(segmentDurationSec * 1000) : undefined,
+  });
 
   const handleBatchImportSubtitles = () => {
     const res = executeMcpTool(
@@ -212,8 +246,10 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                     }}
                   >
                     <option value="webm">WebM (WebCodecs VP9/VP8 + Opus)</option>
+                    <option value="mp4">MP4 (WebCodecs H.264 + AAC)</option>
                     <option value="gif">Animated GIF (Palette Quantized)</option>
                     <option value="png-frame">PNG Current Frame Snapshot</option>
+                    <option value="png-sequence">PNG Frame Sequence (ZIP)</option>
                   </select>
                 </label>
 
@@ -277,7 +313,125 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                     }}
                   />
                 </label>
+
+                {format === 'webm' && (
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span style={{color: 'var(--text-secondary)'}}>Video Codec</span>
+                    <select
+                      value={videoCodec}
+                      onChange={(e) => setVideoCodec(e.target.value as ExportVideoCodec)}
+                      className="px-3 py-2 rounded border text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value="auto">Auto (prefer VP9, fall back to VP8)</option>
+                      <option value="vp9">VP9</option>
+                      <option value="vp8">VP8</option>
+                    </select>
+                  </label>
+                )}
+
+                {videoFormat && (
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span style={{color: 'var(--text-secondary)'}}>Keyframe Interval</span>
+                    <select
+                      value={keyframeIntervalSec}
+                      onChange={(e) => setKeyframeIntervalSec(Number(e.target.value))}
+                      className="px-3 py-2 rounded border text-xs font-mono-tabular outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value={1}>Every 1 second</option>
+                      <option value={2}>Every 2 seconds</option>
+                      <option value={5}>Every 5 seconds</option>
+                    </select>
+                  </label>
+                )}
+
+                {format !== 'png-frame' && (
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span style={{color: 'var(--text-secondary)'}}>Export Range</span>
+                    <select
+                      value={rangeMode}
+                      onChange={(e) => setRangeMode(e.target.value as 'full' | 'custom')}
+                      className="px-3 py-2 rounded border text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value="full">Full sequence</option>
+                      <option value="custom">Custom range</option>
+                    </select>
+                  </label>
+                )}
+
+                {videoFormat && (
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span style={{color: 'var(--text-secondary)'}}>Segment Length</span>
+                    <select
+                      value={segmentDurationSec}
+                      onChange={(e) => setSegmentDurationSec(Number(e.target.value))}
+                      className="px-3 py-2 rounded border text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value={0}>Single file</option>
+                      <option value={15}>15 second parts (ZIP)</option>
+                      <option value={30}>30 second parts (ZIP)</option>
+                    </select>
+                  </label>
+                )}
               </div>
+
+              {rangeMode === 'custom' && format !== 'png-frame' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span style={{color: 'var(--text-secondary)'}}>Range start (seconds)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={project.durationMs / 1000}
+                      step={0.1}
+                      value={rangeStartSec}
+                      onChange={(e) => setRangeStartSec(Number(e.target.value))}
+                      className="px-3 py-2 rounded border text-xs font-mono-tabular outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span style={{color: 'var(--text-secondary)'}}>Range end (seconds)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={project.durationMs / 1000}
+                      step={0.1}
+                      value={rangeEndSec}
+                      onChange={(e) => setRangeEndSec(Number(e.target.value))}
+                      className="px-3 py-2 rounded border text-xs font-mono-tabular outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
 
               <div
                 className="flex flex-col gap-2.5 p-3.5 rounded border"
@@ -287,11 +441,11 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                 }}
               >
                 <label className="flex items-center justify-between text-xs cursor-pointer">
-                  <span>Include mixed Opus audio tracks</span>
+                  <span>Include mixed audio tracks</span>
                   <input
                     type="checkbox"
                     checked={includeAudio}
-                    disabled={format !== 'webm'}
+                    disabled={!videoFormat}
                     onChange={(e) => setIncludeAudio(e.target.checked)}
                     className="accent-[#FF6B35] w-4 h-4"
                   />
@@ -349,16 +503,7 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                       type="button"
                       onClick={() => {
                         setFallbackConfirm(false);
-                        onStartExport({
-                          format,
-                          fps,
-                          width: outW,
-                          height: outH,
-                          videoBitrateKbps: bitrateKbps,
-                          includeAudio,
-                          alphaChannel,
-                          allowSilentFallback: true,
-                        });
+                        onStartExport(buildExportOptions(true));
                       }}
                       className="px-3 py-1.5 rounded text-xs font-semibold text-white cursor-pointer"
                       style={{backgroundColor: 'var(--accent-primary)'}}
@@ -380,7 +525,7 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                   style={{
                     backgroundColor: 'var(--bg-canvas)',
                     borderColor:
-                      exportProgress.status === 'error'
+                      exportProgress.status === 'error' || exportProgress.status === 'cancelled'
                         ? '#DC2626'
                         : 'var(--border-hairline)',
                   }}
@@ -406,6 +551,11 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
                       }}
                     />
                   </div>
+                  {exportProgress.warning && (
+                    <p className="text-xs" style={{color: 'var(--accent-primary)'}}>
+                      {exportProgress.warning}
+                    </p>
+                  )}
                   {exportProgress.status === 'complete' && exportProgress.outputUrl && (
                     <div className="flex items-center justify-between gap-3 pt-2">
                       <span
@@ -434,27 +584,28 @@ export const StudioModals: React.FC<StudioModalsProps> = ({
               )}
 
               <div className="flex justify-end gap-2 pt-2">
+                {exporting && (
+                  <button
+                    type="button"
+                    onClick={onCancelExport}
+                    className="px-4 py-2 rounded border text-xs font-semibold cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    Cancel Export
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={
-                    exportProgress.status === 'preparing' ||
-                    exportProgress.status === 'rendering' ||
-                    exportProgress.status === 'muxing'
-                  }
+                  disabled={exporting}
                   onClick={() => {
                     if (format === 'webm' && !webCodecs.video) {
                       setFallbackConfirm(true);
                       return;
                     }
-                    onStartExport({
-                      format,
-                      fps,
-                      width: outW,
-                      height: outH,
-                      videoBitrateKbps: bitrateKbps,
-                      includeAudio,
-                      alphaChannel,
-                    });
+                    onStartExport(buildExportOptions());
                   }}
                   className="flex items-center gap-2 px-4 py-2 rounded text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
                   style={{backgroundColor: 'var(--accent-primary)'}}

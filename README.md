@@ -41,12 +41,12 @@ The shipping runtime is local-first:
 | :--- | :--- |
 | **Stage** | 16:9, 9:16, and 1:1 canvases, drag-to-place clips, safe guides, light/dark themes |
 | **Media Bin** | Collapsible groups, drag-and-drop assignment, keyboard reorder, non-destructive group delete |
-| **Timeline** | Multi-track editing, snap, zoom, **Fit Sequence**, truthful custom durations such as `1m 41s` |
-| **Characters** | Framing presets and optional lower-third nameplates |
+| **Timeline** | Multi-track editing, snap, zoom, **Fit Sequence**, merge contiguous clips, collapse pose sequences, truthful custom durations such as `1m 41s` |
+| **Characters** | Framing presets, optional lower-third nameplates, and timed pose sequences |
 | **Effects** | Impact titles, fire sweep with text anchors, particles, perspective floors, backdrops, extruded 3D emblems, wrapping parchment cards, labeled ornaments, and fight HUDs with 9:16 safe margins |
 | **Audio** | Waveforms, dialogue ducking, loop-to-sequence-end, fades, and **-1 dBTP** headroom |
 | **Subtitles** | Anime-styled cues, SRT/VTT import, custom fonts |
-| **Export** | WebCodecs WebM (VP9/VP8 + Opus), GIF, PNG frame; automatic download |
+| **Export** | WebCodecs WebM (VP9/VP8 + Opus) or MP4 (H.264 + AAC), GIF, PNG frame, PNG sequence; range, segments, cancel, automatic download |
 | **Storage** | OPFS + IndexedDB, JSON bundles `1.2.0`, ZIP workspaces, missing-asset relink |
 | **Safety** | Magic-byte validation including `.m4a`, DOMPurify overlays, CSP |
 | **Automation** | In-process MCP-style tools with Zod validation |
@@ -88,7 +88,7 @@ The demo stays usable when a browser blocks IndexedDB: the starter scene loads i
 3. **Add effects** from the Media Bin. Preview and export share the same `renderEffect()` compositor, including seeded particles, lazy-loaded 3D emblems, and portrait-aware type and framing.
 4. **Frame characters** with Full Body, Half Body, or Bust presets, and optionally add a nameplate.
 5. **Mix audio**. Loop background music to the sequence end, set fades, and keep dialogue on its own track.
-6. **Export** at the project canvas size. Draft 720p remains available and is labeled as a draft.
+6. **Export** at the project canvas size. Choose WebM, MP4, GIF, or a PNG sequence; export a time range or 15/30 s parts; cancel a running render. Draft 720p remains available and is labeled as a draft.
 
 <details>
 <summary><strong>Keyboard shortcuts</strong></summary>
@@ -131,7 +131,7 @@ Dropping a `.celframe.json` file on the Media Bin does not fail as unknown media
 
 ### Export
 
-Default resolution follows the project canvas. Completed renders download automatically; **Download Again** stays available.
+Default resolution follows the project canvas. Progress follows encoded frames, not only frames submitted to the encoder. Completed renders download automatically; **Download Again** stays available. **Cancel Export** stops a running render.
 
 ![Completed PNG export](docs/screenshots/export-complete.png)
 
@@ -159,8 +159,10 @@ flowchart LR
   UI --> Storage[IndexedDB + OPFS]
   Engine --> Audio[Web Audio mix and limiter]
   Engine --> Export[OffscreenCanvas compositor]
-  Export --> WebM[WebCodecs VP9 + Opus]
+  Export --> WebM[WebCodecs VP9/VP8 + Opus]
+  Export --> MP4[WebCodecs H.264 + AAC]
   Export --> GIF[gifenc worker]
+  Export --> PNG[PNG frame or sequence]
   Storage --> Bundle[.celframe.json / .zip]
 ```
 

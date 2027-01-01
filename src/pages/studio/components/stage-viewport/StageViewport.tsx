@@ -15,6 +15,7 @@ import {
 import type {AssetRecord, Clip, Project, ThemeMode} from '@core/models/studio.model';
 import {nameplateBox} from '@core/services/framing.service';
 import {formatTimecode, interpolateClipState} from '@core/services/keyframe.service';
+import {resolveClipAssetId} from '@core/services/pose.service';
 import {sanitizeHtmlOverlay} from '@core/services/security.service';
 import {disposeForgeRenderer, projectHasThreeDEffect} from '@core/effects/forge/emblem-3d';
 import {StageEffectLayer} from './StageEffectLayer';
@@ -295,7 +296,8 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             {activeVisualClips.map((clip) => {
               const st = interpolateClipState(clip, currentTimeMs);
               const track = trackMap.get(clip.trackId);
-              const asset = clip.assetId ? assetMap.get(clip.assetId) : undefined;
+              const resolvedAssetId = resolveClipAssetId(clip, currentTimeMs);
+              const asset = resolvedAssetId ? assetMap.get(resolvedAssetId) : undefined;
               const isSelected = clip.id === selectedClipId;
               const filterCss = [
                 st.blur > 0.1 ? `blur(${st.blur.toFixed(1)}px)` : '',

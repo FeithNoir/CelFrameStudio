@@ -5,6 +5,7 @@ import type {
   ExportFormat,
   ExportOptions,
   ExportProgress,
+  ExportVideoCodec,
   OversizedAssetInfo,
   StorageBackendKind,
 } from './export.model';
@@ -16,6 +17,7 @@ export type {
   ExportFormat,
   ExportOptions,
   ExportProgress,
+  ExportVideoCodec,
   OversizedAssetInfo,
   StorageBackendKind,
 };
@@ -91,6 +93,11 @@ export interface NameplateOverlay {
   side: 'left' | 'right';
 }
 
+export interface PoseKey {
+  timeMs: number;
+  assetId: string;
+}
+
 export interface Clip {
   id: string;
   trackId: string;
@@ -117,6 +124,7 @@ export interface Clip {
   framingPreset?: FramingPreset;
   nameplate?: NameplateOverlay;
   effect?: EffectSpec;
+  poseKeys?: PoseKey[];
 }
 
 export interface Track {

@@ -110,7 +110,7 @@ const ClipSchema = z.object({
     'cinematic-fade',
     'shake-impact',
   ]),
-  cssPresetDurationMs: z.number().positive(),
+  cssPresetDurationMs: z.number().min(0).default(400),
   blendMode: z.enum(['normal', 'multiply', 'screen', 'overlay']),
   subtitle: SubtitleStyleSchema.optional(),
   htmlContent: z.string().optional(),
@@ -125,6 +125,21 @@ const ClipSchema = z.object({
     .optional(),
   nameplate: NameplateSchema.optional(),
   effect: EffectSpecSchema.optional(),
+  poseKeys: z
+    .array(
+      z.object({
+        timeMs: z.number().min(0),
+        assetId: z.string(),
+      })
+    )
+    .optional(),
+}).transform((clip) => {
+  const fallbackDuration = 400;
+  const duration = clip.cssPresetDurationMs > 0 ? clip.cssPresetDurationMs : fallbackDuration;
+  if (clip.cssPreset === 'none' || clip.kind === 'audio') {
+    return {...clip, cssPresetDurationMs: duration};
+  }
+  return {...clip, cssPresetDurationMs: Math.max(80, duration)};
 });
 
 const TrackSchema = z.object({
@@ -132,10 +147,10 @@ const TrackSchema = z.object({
   name: z.string(),
   kind: z.enum(['background', 'character', 'subtitle', 'overlay', 'audio']),
   zIndex: z.number(),
-  muted: z.boolean(),
-  solo: z.boolean(),
-  locked: z.boolean(),
-  visible: z.boolean(),
+  muted: z.boolean().default(false),
+  solo: z.boolean().default(false),
+  locked: z.boolean().default(false),
+  visible: z.boolean().default(true),
 });
 
 export const ProjectSchema = z.object({
@@ -152,6 +167,60 @@ export const ProjectSchema = z.object({
   groups: z.array(AssetGroupSchema).default([]),
   updatedAt: z.number(),
 });
+
+function describeImportPath(raw: unknown, path: PropertyKey[]): string {
+  const parts = path.map(String);
+  if (parts[0] === 'project' && parts[1] === 'clips' && parts[2] && raw && typeof raw === 'object') {
+    const project = (raw as {project?: {clips?: Array<{name?: string; id?: string}>}}).project;
+    const clip = project?.clips?.[Number(parts[2])];
+    const label = clip?.name || clip?.id || `clip ${parts[2]}`;
+    return `clip "${label}" (${parts.slice(3).join('.') || 'clip'})`;
+  }
+  if (parts[0] === 'project' && parts[1] === 'tracks' && parts[2] && raw && typeof raw === 'object') {
+    const project = (raw as {project?: {tracks?: Array<{name?: string; id?: string}>}}).project;
+    const track = project?.tracks?.[Number(parts[2])];
+    const label = track?.name || track?.id || `track ${parts[2]}`;
+    return `track "${label}" (${parts.slice(3).join('.') || 'track'})`;
+  }
+  return parts.join('.') || 'project file';
+}
+
+function hintForImportIssue(path: PropertyKey[], message: string): string {
+  const field = String(path[path.length - 1] ?? '');
+  if (field === 'cssPresetDurationMs') {
+    return 'Use 400 when the clip has no CSS preset, or a duration of at least 80 ms when a preset is active.';
+  }
+  if (field === 'solo' || field === 'muted' || field === 'locked' || field === 'visible') {
+    return 'Omit the field to use the default, or set true/false.';
+  }
+  if (message.toLowerCase().includes('undefined')) {
+    return 'Add the missing field or export the project again from CelFrame Studio.';
+  }
+  return 'Correct that field and import the file again.';
+}
+
+export function formatProjectImportError(err: unknown, raw?: unknown): string {
+  if (err instanceof z.ZodError) {
+    const details = err.issues.slice(0, 6).map((issue) => {
+      const where = describeImportPath(raw, issue.path);
+      return `${where}: ${issue.message}. ${hintForImportIssue(issue.path, issue.message)}`;
+    });
+    const extra = err.issues.length > 6 ? ` ${err.issues.length - 6} more field(s) also failed.` : '';
+    return `This project file could not be imported. ${details.join(' ')}${extra}`;
+  }
+  if (err instanceof SyntaxError) {
+    return 'This project file is not valid JSON. Export the project again or repair the file.';
+  }
+  return err instanceof Error ? err.message : 'Invalid project JSON bundle.';
+}
+
+function parsePortableBundle(raw: unknown) {
+  const result = PortableBundleSchema.safeParse(raw);
+  if (!result.success) {
+    throw new Error(formatProjectImportError(result.error, raw));
+  }
+  return result.data;
+}
 
 export const PortableBundleSchema = z.object({
   schemaVersion: z.union([z.literal('1.0.0'), z.literal('1.1.0'), z.literal('1.2.0')]),
@@ -573,8 +642,13 @@ export class WebStorageEngine implements StorageEngineAdapter {
   async importProjectBundle(
     jsonText: string
   ): Promise<{project: Project; assets: AssetRecord[]}> {
-    const parsedRaw = JSON.parse(jsonText);
-    const parsed = PortableBundleSchema.parse(parsedRaw);
+    let parsedRaw: unknown;
+    try {
+      parsedRaw = JSON.parse(jsonText);
+    } catch (err) {
+      throw new Error(formatProjectImportError(err));
+    }
+    const parsed = parsePortableBundle(parsedRaw);
 
     const restoredAssets: AssetRecord[] = [];
     for (const item of parsed.assets) {
@@ -604,7 +678,13 @@ export class WebStorageEngine implements StorageEngineAdapter {
     if (!manifest) {
       throw new Error('ZIP archive is missing project.celframe.json.');
     }
-    const parsed = PortableBundleSchema.parse(JSON.parse(new TextDecoder().decode(manifest.data)));
+    let parsedRaw: unknown;
+    try {
+      parsedRaw = JSON.parse(new TextDecoder().decode(manifest.data));
+    } catch (err) {
+      throw new Error(formatProjectImportError(err));
+    }
+    const parsed = parsePortableBundle(parsedRaw);
     const byPath = new Map(entries.map((entry) => [entry.path, entry.data]));
 
     const restoredAssets: AssetRecord[] = [];

@@ -40,6 +40,8 @@ interface PlaybackWorkspaceProps {
   onSplitClip: (clipId: string) => void;
   onDuplicateClip: (clipId: string) => void;
   onDeleteClip: (clipId: string) => void;
+  onMergeClip: (clipId: string) => void;
+  onCollapsePoses: (clipId: string) => void;
   onToggleTrackFlag: (
     trackId: string,
     flag: 'muted' | 'solo' | 'locked' | 'visible'
@@ -72,6 +74,8 @@ export const PlaybackWorkspace = forwardRef<PlaybackWorkspaceHandle, PlaybackWor
       onSplitClip,
       onDuplicateClip,
       onDeleteClip,
+      onMergeClip,
+      onCollapsePoses,
       onToggleTrackFlag,
       onMoveTrackOrder,
       onAddTrack,
@@ -259,6 +263,8 @@ export const PlaybackWorkspace = forwardRef<PlaybackWorkspaceHandle, PlaybackWor
               onSplitClip={onSplitClip}
               onDuplicateClip={onDuplicateClip}
               onDeleteClip={onDeleteClip}
+              onMergeClip={onMergeClip}
+              onCollapsePoses={onCollapsePoses}
               onToggleTrackFlag={onToggleTrackFlag}
               onMoveTrackOrder={onMoveTrackOrder}
               onAddTrack={onAddTrack}

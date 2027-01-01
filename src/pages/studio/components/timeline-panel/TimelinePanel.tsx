@@ -2,9 +2,11 @@ import React, {useMemo, useRef, useState} from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Combine,
   Copy,
   Eye,
   EyeOff,
+  Layers,
   Lock,
   Magnet,
   Maximize2,
@@ -36,6 +38,8 @@ interface TimelinePanelProps {
   onSplitClip: (clipId: string) => void;
   onDuplicateClip: (clipId: string) => void;
   onDeleteClip: (clipId: string) => void;
+  onMergeClip: (clipId: string) => void;
+  onCollapsePoses: (clipId: string) => void;
   onToggleTrackFlag: (
     trackId: string,
     flag: 'muted' | 'solo' | 'locked' | 'visible'
@@ -59,6 +63,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onSplitClip,
   onDuplicateClip,
   onDeleteClip,
+  onMergeClip,
+  onCollapsePoses,
   onToggleTrackFlag,
   onMoveTrackOrder,
   onAddTrack,
@@ -279,6 +285,36 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Delete</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => selectedClipId && onMergeClip(selectedClipId)}
+            disabled={!selectedClipId}
+            title="Merge selected clip with the next contiguous clip"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <Combine className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Merge</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => selectedClipId && onCollapsePoses(selectedClipId)}
+            disabled={!selectedClipId}
+            title="Collapse contiguous pose clips on this track"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Collapse Poses</span>
           </button>
         </div>
 

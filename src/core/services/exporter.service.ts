@@ -1,17 +1,21 @@
 import {GIFEncoder, applyPalette, quantize} from 'gifenc';
-import {ArrayBufferTarget, Muxer} from 'webm-muxer';
+import {Muxer, StreamTarget} from 'webm-muxer';
 import type {
   AssetRecord,
   Clip,
   ExportOptions,
   ExportProgress,
   Project,
+  Track,
 } from '@core/models/studio.model';
-import {mixProjectAudioOffline} from './audio.service';
+import {mixProjectAudioOfflineDetailed} from './audio.service';
 import {nameplateBox} from './framing.service';
 import {interpolateClipState} from './keyframe.service';
+import {collectClipAssetIds, resolveClipAssetId} from './pose.service';
 import {sanitizeHtmlOverlay} from './security.service';
 import {detectWebCodecsSupport} from './webcodecs.service';
+import {createZipArchive} from './zip-archive.service';
+import {bytesToBlobPart, copyCodecDescription, copyEncodedChunk, muxMp4File} from './mp4-muxer.service';
 import {effectLocalTimeMs, renderEffect} from '../effects/effect-renderer';
 import {disposeForgeRenderer} from '../effects/forge/emblem-3d';
 
@@ -244,13 +248,76 @@ async function seekVideoElement(video: HTMLVideoElement, timeSec: number): Promi
   });
 }
 
+interface FilteredSprite {
+  canvas: HTMLCanvasElement | OffscreenCanvas;
+  pad: number;
+}
+
+interface RenderSession {
+  trackMap: Map<string, Track>;
+  filterCache: Map<string, FilteredSprite>;
+}
+
+function createRenderSession(project: Project): RenderSession {
+  return {
+    trackMap: new Map(project.tracks.map((track) => [track.id, track])),
+    filterCache: new Map(),
+  };
+}
+
+function clipFilterCss(st: {blur: number; brightness: number; contrast: number; saturate: number}): string {
+  const filterParts: string[] = [];
+  if (st.blur > 0.1) filterParts.push(`blur(${st.blur.toFixed(1)}px)`);
+  if (Math.abs(st.brightness - 1) > 0.01) filterParts.push(`brightness(${st.brightness.toFixed(2)})`);
+  if (Math.abs(st.contrast - 1) > 0.01) filterParts.push(`contrast(${st.contrast.toFixed(2)})`);
+  if (Math.abs(st.saturate - 1) > 0.01) filterParts.push(`saturate(${st.saturate.toFixed(2)})`);
+  return filterParts.join(' ');
+}
+
+function createSpriteCanvas(width: number, height: number): {canvas: HTMLCanvasElement | OffscreenCanvas; ctx: DrawCtx} {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d', {alpha: true});
+    if (ctx) return {canvas, ctx};
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', {alpha: true});
+  if (!ctx) throw new Error('Filtered sprite canvas unavailable.');
+  return {canvas, ctx};
+}
+
+function getFilteredSprite(
+  session: RenderSession,
+  cacheKey: string,
+  source: CanvasImageSource,
+  filterCss: string,
+  drawW: number,
+  drawH: number,
+  blur: number
+): FilteredSprite {
+  const cached = session.filterCache.get(cacheKey);
+  if (cached) return cached;
+  const pad = Math.ceil(Math.max(0, blur) * 2) + 2;
+  const width = Math.max(1, Math.ceil(drawW) + pad * 2);
+  const height = Math.max(1, Math.ceil(drawH) + pad * 2);
+  const sprite = createSpriteCanvas(width, height);
+  sprite.ctx.filter = filterCss;
+  sprite.ctx.drawImage(source, pad, pad, drawW, drawH);
+  const entry = {canvas: sprite.canvas, pad};
+  session.filterCache.set(cacheKey, entry);
+  return entry;
+}
+
 async function renderStageFrame(
   ctx: DrawCtx,
   project: Project,
   mediaCache: Map<string, LoadedVisualMedia>,
   timeMs: number,
   outW: number,
-  outH: number
+  outH: number,
+  session: RenderSession
 ): Promise<void> {
   const scaleX = outW / project.width;
   const scaleY = outH / project.height;
@@ -263,7 +330,7 @@ async function renderStageFrame(
   }
   ctx.scale(scaleX, scaleY);
 
-  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
+  const {trackMap} = session;
   const activeClips = project.clips
     .filter((clip) => {
       if (clip.kind === 'audio') return false;
@@ -286,12 +353,8 @@ async function renderStageFrame(
     ctx.globalCompositeOperation =
       clip.blendMode === 'normal' ? 'source-over' : (clip.blendMode as GlobalCompositeOperation);
 
-    const filterParts: string[] = [];
-    if (st.blur > 0.1) filterParts.push(`blur(${st.blur.toFixed(1)}px)`);
-    if (Math.abs(st.brightness - 1) > 0.01) filterParts.push(`brightness(${st.brightness.toFixed(2)})`);
-    if (Math.abs(st.contrast - 1) > 0.01) filterParts.push(`contrast(${st.contrast.toFixed(2)})`);
-    if (Math.abs(st.saturate - 1) > 0.01) filterParts.push(`saturate(${st.saturate.toFixed(2)})`);
-    ctx.filter = filterParts.length > 0 ? filterParts.join(' ') : 'none';
+    const filterCss = clipFilterCss(st);
+    ctx.filter = filterCss || 'none';
 
     ctx.translate(project.width / 2 + st.x, project.height / 2 + st.y);
     if (Math.abs(st.rotation) > 0.01) {
@@ -321,8 +384,9 @@ async function renderStageFrame(
         }
       );
       ctx.drawImage(scratch.canvas, -project.width / 2, -project.height / 2, project.width, project.height);
-    } else if (clip.assetId) {
-      const media = mediaCache.get(clip.assetId);
+    } else {
+      const assetId = resolveClipAssetId(clip, timeMs);
+      const media = assetId ? mediaCache.get(assetId) : undefined;
       if (media) {
         if (media.kind === 'video') {
           const videoEl = media.element as HTMLVideoElement;
@@ -341,7 +405,21 @@ async function renderStageFrame(
               : Math.min((project.width * 0.85) / media.width, (project.height * 0.85) / media.height, 1.3);
           const drawW = media.width * fitScale;
           const drawH = media.height * fitScale;
-          ctx.drawImage(imgEl, -drawW / 2, -drawH / 2, drawW, drawH);
+          if (filterCss && assetId) {
+            const sprite = getFilteredSprite(
+              session,
+              `${assetId}|${filterCss}|${drawW.toFixed(2)}x${drawH.toFixed(2)}|${outW}x${outH}`,
+              imgEl,
+              filterCss,
+              drawW,
+              drawH,
+              st.blur
+            );
+            ctx.filter = 'none';
+            ctx.drawImage(sprite.canvas, -drawW / 2 - sprite.pad, -drawH / 2 - sprite.pad);
+          } else {
+            ctx.drawImage(imgEl, -drawW / 2, -drawH / 2, drawW, drawH);
+          }
         }
       }
     }
@@ -446,21 +524,281 @@ async function encodeGifFrame(
   return {palette, index};
 }
 
+
+const ENCODE_QUEUE_LIMIT = 6;
+const ENCODE_STALL_MS = 45000;
+
+interface ExportRange {
+  startMs: number;
+  endMs: number;
+  totalFrames: number;
+  frameDurationMs: number;
+}
+
+class PositionedByteSink {
+  private size = 0;
+  private writes: Array<{position: number; data: Uint8Array}> = [];
+
+  write(data: Uint8Array, position: number): void {
+    const copy = data.slice();
+    this.writes.push({position, data: copy});
+    this.size = Math.max(this.size, position + copy.byteLength);
+  }
+
+  toUint8Array(): Uint8Array {
+    const out = new Uint8Array(this.size);
+    for (const write of this.writes) out.set(write.data, write.position);
+    return out;
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const error = new Error('Export cancelled.');
+    error.name = 'AbortError';
+    throw error;
+  }
+}
+
+function detectSoftwareRasterizer(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+    if (!gl || !(gl instanceof WebGLRenderingContext)) return false;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
+    return /swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
+function projectHasClipFilters(project: Project): boolean {
+  return project.clips.some((clip) => {
+    const base = clip.baseTransform;
+    if (base.blur > 0.1 || Math.abs(base.brightness - 1) > 0.01 || Math.abs(base.contrast - 1) > 0.01 || Math.abs(base.saturate - 1) > 0.01) {
+      return true;
+    }
+    return clip.keyframes.some((keyframe) => {
+      const values = keyframe.values;
+      return (
+        (values.blur ?? 0) > 0.1 ||
+        (values.brightness !== undefined && Math.abs(values.brightness - 1) > 0.01) ||
+        (values.contrast !== undefined && Math.abs(values.contrast - 1) > 0.01) ||
+        (values.saturate !== undefined && Math.abs(values.saturate - 1) > 0.01)
+      );
+    });
+  });
+}
+
+function resolveExportRange(project: Project, options: ExportOptions): ExportRange {
+  const frameDurationMs = 1000 / options.fps;
+  const startMs = Math.max(0, Math.min(project.durationMs, options.rangeStartMs ?? 0));
+  const endMs = Math.max(startMs + frameDurationMs, Math.min(project.durationMs, options.rangeEndMs ?? project.durationMs));
+  const totalFrames = Math.max(1, Math.round(((endMs - startMs) / 1000) * options.fps));
+  return {startMs, endMs, totalFrames, frameDurationMs};
+}
+
+function sliceAudioBuffer(buffer: AudioBuffer, startMs: number, endMs: number): AudioBuffer {
+  const sampleRate = buffer.sampleRate;
+  const start = Math.max(0, Math.floor((startMs / 1000) * sampleRate));
+  const end = Math.min(buffer.length, Math.ceil((endMs / 1000) * sampleRate));
+  const length = Math.max(1, end - start);
+  const sliced = new OfflineAudioContext(buffer.numberOfChannels, length, sampleRate).createBuffer(
+    buffer.numberOfChannels,
+    length,
+    sampleRate
+  );
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    sliced.copyToChannel(buffer.getChannelData(channel).subarray(start, start + length), channel);
+  }
+  return sliced;
+}
+
+function closeEncoder(encoder: VideoEncoder | AudioEncoder | null): void {
+  if (!encoder) return;
+  try {
+    if (encoder.state !== 'closed') encoder.close();
+  } catch {
+    // Encoder may already be closed after an error.
+  }
+}
+
+function createProgressGate(onProgress: (progress: ExportProgress) => void) {
+  let lastEmit = 0;
+  return (progress: ExportProgress, force = false) => {
+    const now = performance.now();
+    if (!force && now - lastEmit < 120 && progress.status !== 'complete' && progress.status !== 'error' && progress.status !== 'cancelled') {
+      return;
+    }
+    lastEmit = now;
+    onProgress(progress);
+  };
+}
+
+async function waitForEncodeQueue(
+  encoder: VideoEncoder | AudioEncoder,
+  signal: AbortSignal | undefined,
+  lastOutputAt: {value: number},
+  label: string
+): Promise<void> {
+  while (encoder.encodeQueueSize > ENCODE_QUEUE_LIMIT) {
+    throwIfAborted(signal);
+    if (performance.now() - lastOutputAt.value > ENCODE_STALL_MS) {
+      throw new Error(`${label} stalled. Cancel and retry with VP8, a shorter range, or a PNG sequence.`);
+    }
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        encoder.removeEventListener('dequeue', finish);
+        resolve();
+      };
+      encoder.addEventListener('dequeue', finish);
+      window.setTimeout(finish, 16);
+    });
+  }
+}
+
+async function flushEncoder(
+  encoder: VideoEncoder | AudioEncoder,
+  signal: AbortSignal | undefined,
+  lastOutputAt: {value: number},
+  label: string
+): Promise<void> {
+  throwIfAborted(signal);
+  const started = performance.now();
+  let timer = 0;
+  try {
+    await Promise.race([
+      encoder.flush(),
+      new Promise<never>((_, reject) => {
+        timer = window.setInterval(() => {
+          if (signal?.aborted) {
+            const error = new Error('Export cancelled.');
+            error.name = 'AbortError';
+            reject(error);
+            return;
+          }
+          if (performance.now() - Math.max(lastOutputAt.value, started) > ENCODE_STALL_MS) {
+            reject(new Error(`${label} did not finish. Cancel and retry with VP8, a shorter range, or a PNG sequence.`));
+          }
+        }, 250);
+      }),
+    ]);
+  } finally {
+    window.clearInterval(timer);
+  }
+}
+
+function vp9CodecString(width: number, height: number, fps: number): string {
+  const pixels = width * height;
+  if (pixels > 1920 * 1080 || fps > 30) return 'vp09.00.41.08';
+  if (pixels > 1280 * 720) return 'vp09.00.40.08';
+  return 'vp09.00.31.08';
+}
+
+async function supportedVideoConfig(base: VideoEncoderConfig): Promise<VideoEncoderConfig | null> {
+  const hardware: VideoEncoderConfig = {
+    ...base,
+    hardwareAcceleration: 'prefer-hardware',
+    latencyMode: 'quality',
+  };
+  if ((await VideoEncoder.isConfigSupported(hardware)).supported) return hardware;
+  const quality: VideoEncoderConfig = {...base, latencyMode: 'quality'};
+  if ((await VideoEncoder.isConfigSupported(quality)).supported) return quality;
+  if ((await VideoEncoder.isConfigSupported(base)).supported) return base;
+  return null;
+}
+
+async function pickWebmCodec(
+  options: ExportOptions
+): Promise<{
+  codec: 'vp09.00.10.08' | 'vp09.00.31.08' | 'vp09.00.40.08' | 'vp09.00.41.08' | 'vp8';
+  config: VideoEncoderConfig;
+}> {
+  const alpha = options.alphaChannel ? 'keep' : 'discard';
+  const preferred = options.videoCodec === 'vp8' ? 'vp8' : vp9CodecString(options.width, options.height, options.fps);
+  const candidates =
+    options.videoCodec === 'vp8'
+      ? (['vp8'] as const)
+      : ([preferred, 'vp09.00.10.08', 'vp8'] as const);
+
+  for (const codec of candidates) {
+    const config = await supportedVideoConfig({
+      codec,
+      width: options.width,
+      height: options.height,
+      bitrate: options.videoBitrateKbps * 1000,
+      framerate: options.fps,
+      alpha,
+    });
+    if (config) {
+      return {codec: codec as 'vp09.00.10.08' | 'vp09.00.31.08' | 'vp09.00.40.08' | 'vp09.00.41.08' | 'vp8', config};
+    }
+  }
+  throw new Error(
+    options.alphaChannel
+      ? 'This browser cannot encode WebM with alpha. Export a GIF or PNG with transparency, or turn off Preserve alpha transparency.'
+      : 'This browser cannot encode WebM with the selected settings. Try VP8, GIF, or a PNG sequence.'
+  );
+}
+
+async function pickAvcCodec(options: ExportOptions): Promise<{codec: string; config: VideoEncoderConfig}> {
+  const candidates = ['avc1.4d0028', 'avc1.640028', 'avc1.42001f', 'avc1.42E01E'];
+  for (const codec of candidates) {
+    const config = await supportedVideoConfig({
+      codec,
+      width: options.width,
+      height: options.height,
+      bitrate: options.videoBitrateKbps * 1000,
+      framerate: options.fps,
+      avc: {format: 'avc'},
+    });
+    if (config) return {codec, config};
+  }
+  throw new Error('This browser cannot encode H.264 MP4. Export WebM, GIF, or a PNG sequence instead.');
+}
+
 async function mixFallbackAudioTrack(
   project: Project,
   assets: AssetRecord[]
 ): Promise<MediaStreamTrack | null> {
-  const mixed = await mixProjectAudioOffline(project, assets, 48000);
-  if (!mixed) return null;
+  const mixed = await mixProjectAudioOfflineDetailed(project, assets, 48000);
+  if (!mixed.buffer) return null;
   const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
   if (!AudioCtx) return null;
   const ctx = new AudioCtx();
   const dest = ctx.createMediaStreamDestination();
   const source = ctx.createBufferSource();
-  source.buffer = mixed;
+  source.buffer = mixed.buffer;
   source.connect(dest);
   source.start();
   return dest.stream.getAudioTracks()[0] ?? null;
+}
+
+function finishDownload(
+  blob: Blob,
+  filename: string,
+  startTime: number,
+  totalFrames: number,
+  message: string,
+  extra?: Partial<ExportProgress>
+): ExportProgress {
+  const url = URL.createObjectURL(blob);
+  const done: ExportProgress = {
+    status: 'complete',
+    currentFrame: totalFrames,
+    totalFrames,
+    encodedFrames: totalFrames,
+    percent: 100,
+    message,
+    outputUrl: url,
+    outputFilename: filename,
+    outputBytes: blob.size,
+    elapsedMs: Math.round(performance.now() - startTime),
+    ...extra,
+  };
+  triggerBrowserDownload(url, filename);
+  return done;
 }
 
 export async function runStudioExport(
@@ -468,9 +806,11 @@ export async function runStudioExport(
   assets: AssetRecord[],
   options: ExportOptions,
   currentPlayheadMs: number,
-  onProgress: (progress: ExportProgress) => void
+  onProgress: (progress: ExportProgress) => void,
+  abortSignal?: AbortSignal
 ): Promise<ExportProgress> {
   const startTime = performance.now();
+  const emit = createProgressGate(onProgress);
   const safeBaseName =
     project.name
       .toLowerCase()
@@ -478,25 +818,31 @@ export async function runStudioExport(
       .replace(/^_|_$/g, '') || 'celframe_export';
 
   try {
-    onProgress({
-      status: 'preparing',
-      currentFrame: 0,
-      totalFrames: 1,
-      percent: 4,
-      message: 'Loading fonts & media textures into compositor...',
-    });
+    throwIfAborted(abortSignal);
+    const software = detectSoftwareRasterizer();
+    const filterNote =
+      software && projectHasClipFilters(project)
+        ? ' Software rendering is active; static clip filters are cached to keep the export moving.'
+        : '';
+    emit(
+      {
+        status: 'preparing',
+        currentFrame: 0,
+        totalFrames: 1,
+        percent: 4,
+        message: `Loading fonts & media textures into compositor...${filterNote}`,
+      },
+      true
+    );
 
     if (document.fonts?.ready) {
       await document.fonts.ready;
     }
 
     const mediaCache = new Map<string, LoadedVisualMedia>();
-    const neededAssetIds = new Set(
-      project.clips
-        .flatMap((c) => [c.assetId, c.effect?.sourceAssetId])
-        .filter((id): id is string => Boolean(id))
-    );
+    const neededAssetIds = new Set(project.clips.flatMap((clip) => collectClipAssetIds(clip)));
     for (const asset of assets) {
+      throwIfAborted(abortSignal);
       if (!neededAssetIds.has(asset.id) || asset.missing) continue;
       if (asset.kind === 'image' || asset.kind === 'gif' || asset.kind === 'svg' || asset.kind === 'video') {
         const loaded = await loadVisualAsset(asset);
@@ -504,128 +850,318 @@ export async function runStudioExport(
       }
     }
 
+    const session = createRenderSession(project);
     const surface = createExportSurface(options.width, options.height, options.alphaChannel);
     const {canvas, ctx} = surface;
+    const range = resolveExportRange(project, options);
 
     if (options.format === 'png-frame') {
-      await renderStageFrame(ctx, project, mediaCache, currentPlayheadMs, options.width, options.height);
+      await renderStageFrame(ctx, project, mediaCache, currentPlayheadMs, options.width, options.height, session);
       const blob = await canvasToBlob(canvas, 'image/png');
-      const url = URL.createObjectURL(blob);
-      const done: ExportProgress = {
-        status: 'complete',
-        currentFrame: 1,
-        totalFrames: 1,
-        percent: 100,
-        message: 'PNG frame snapshot exported.',
-        outputUrl: url,
-        outputFilename: `${safeBaseName}_frame.png`,
-        outputBytes: blob.size,
-        elapsedMs: Math.round(performance.now() - startTime),
-      };
-      triggerBrowserDownload(url, done.outputFilename!);
-      onProgress(done);
+      const done = finishDownload(blob, `${safeBaseName}_frame.png`, startTime, 1, 'PNG frame snapshot exported.');
+      emit(done, true);
       return done;
     }
 
-    const totalFrames = Math.max(1, Math.round((project.durationMs / 1000) * options.fps));
-    const frameDurationMs = 1000 / options.fps;
+    let audioWarning: string | undefined;
+    let mixedAudio: AudioBuffer | null = null;
+    const wantsAudio = options.includeAudio && (options.format === 'webm' || options.format === 'mp4');
+    if (wantsAudio) {
+      const mixed = await mixProjectAudioOfflineDetailed(project, assets, 48000);
+      if (mixed.skippedClipNames.length > 0) {
+        audioWarning = `Skipped unreadable audio: ${mixed.skippedClipNames.join(', ')}. Relink those files and export again if the mix is incomplete.`;
+      }
+      mixedAudio = mixed.buffer ? sliceAudioBuffer(mixed.buffer, range.startMs, range.endMs) : null;
+    }
+
+    if (options.format === 'png-sequence') {
+      const entries: Array<{path: string; data: Uint8Array}> = [];
+      for (let frame = 0; frame < range.totalFrames; frame++) {
+        throwIfAborted(abortSignal);
+        const tMs = range.startMs + frame * range.frameDurationMs;
+        await renderStageFrame(ctx, project, mediaCache, tMs, options.width, options.height, session);
+        const blob = await canvasToBlob(canvas, 'image/png');
+        entries.push({
+          path: `frame_${String(frame + 1).padStart(5, '0')}.png`,
+          data: new Uint8Array(await blob.arrayBuffer()),
+        });
+        emit({
+          status: 'rendering',
+          currentFrame: frame + 1,
+          totalFrames: range.totalFrames,
+          encodedFrames: frame + 1,
+          percent: Math.round(((frame + 1) / range.totalFrames) * 95),
+          message: `Writing PNG frame ${frame + 1} / ${range.totalFrames}`,
+        });
+        await yieldToMainThread();
+      }
+      const zip = createZipArchive(entries);
+      const done = finishDownload(
+        zip,
+        `${safeBaseName}_frames.zip`,
+        startTime,
+        range.totalFrames,
+        'PNG frame sequence exported as a ZIP archive.'
+      );
+      emit(done, true);
+      return done;
+    }
 
     if (options.format === 'gif') {
       const gif = GIFEncoder();
       const format = options.alphaChannel ? 'rgba4444' : 'rgb565';
-      for (let frame = 0; frame < totalFrames; frame++) {
-        const tMs = frame * frameDurationMs;
-        await renderStageFrame(ctx, project, mediaCache, tMs, options.width, options.height);
+      for (let frame = 0; frame < range.totalFrames; frame++) {
+        throwIfAborted(abortSignal);
+        const tMs = range.startMs + frame * range.frameDurationMs;
+        await renderStageFrame(ctx, project, mediaCache, tMs, options.width, options.height, session);
         const imageData = await readCanvasPixels(ctx, options.width, options.height);
         const {palette, index} = await encodeGifFrame(imageData, format);
         gif.writeFrame(index, options.width, options.height, {
           palette,
-          delay: Math.round(frameDurationMs),
+          delay: Math.round(range.frameDurationMs),
           transparent: options.alphaChannel,
         });
-
-        onProgress({
+        emit({
           status: 'rendering',
           currentFrame: frame + 1,
-          totalFrames,
-          percent: Math.round(((frame + 1) / totalFrames) * 95),
-          message: `Encoding GIF frame ${frame + 1} / ${totalFrames}`,
+          totalFrames: range.totalFrames,
+          encodedFrames: frame + 1,
+          percent: Math.round(((frame + 1) / range.totalFrames) * 95),
+          message: `Encoding GIF frame ${frame + 1} / ${range.totalFrames}`,
         });
         await yieldToMainThread();
       }
-
       gif.finish();
-      const bytes = gif.bytes();
-      const blob = new Blob([new Uint8Array(bytes)], {type: 'image/gif'});
-      const url = URL.createObjectURL(blob);
-      const done: ExportProgress = {
-        status: 'complete',
-        currentFrame: totalFrames,
-        totalFrames,
-        percent: 100,
-        message: 'Animated GIF rendered deterministically.',
-        outputUrl: url,
-        outputFilename: `${safeBaseName}.gif`,
-        outputBytes: blob.size,
-        elapsedMs: Math.round(performance.now() - startTime),
-      };
-      triggerBrowserDownload(url, done.outputFilename!);
-      onProgress(done);
+      const blob = new Blob([new Uint8Array(gif.bytes())], {type: 'image/gif'});
+      const done = finishDownload(blob, `${safeBaseName}.gif`, startTime, range.totalFrames, 'Animated GIF rendered deterministically.');
+      emit(done, true);
       return done;
     }
 
     const codecs = detectWebCodecsSupport();
+    const keyframeEvery = Math.max(1, Math.round((options.keyframeIntervalSec ?? 2) * options.fps));
+    const segmentMs = options.segmentDurationMs && options.segmentDurationMs > 0 ? options.segmentDurationMs : 0;
 
-    if (codecs.video) {
-      let chosenCodec: 'vp09.00.10.08' | 'vp8' = 'vp09.00.10.08';
-      const alphaMode = options.alphaChannel ? 'keep' : 'discard';
-      const vp9Check = await VideoEncoder.isConfigSupported({
-        codec: 'vp09.00.10.08',
-        width: options.width,
-        height: options.height,
-        bitrate: options.videoBitrateKbps * 1000,
-        framerate: options.fps,
-        alpha: alphaMode,
+    const exportVideoBlob = async (
+      segmentStartMs: number,
+      segmentEndMs: number,
+      segmentIndex: number,
+      segmentCount: number
+    ): Promise<{blob: Blob; filename: string; codecLabel: string; audioIncluded: boolean}> => {
+      const segmentRange = resolveExportRange(project, {
+        ...options,
+        rangeStartMs: segmentStartMs,
+        rangeEndMs: segmentEndMs,
       });
-      if (!vp9Check.supported) {
-        chosenCodec = 'vp8';
-        const vp8Check = await VideoEncoder.isConfigSupported({
-          codec: 'vp8',
-          width: options.width,
-          height: options.height,
-          bitrate: options.videoBitrateKbps * 1000,
-          framerate: options.fps,
-          alpha: alphaMode,
-        });
-        if (!vp8Check.supported) {
-          throw new Error(
-            options.alphaChannel
-              ? 'This browser cannot encode WebM with alpha. Export a GIF or PNG with transparency, or turn off Preserve alpha transparency.'
-              : 'This browser cannot encode WebM with the selected settings.'
-          );
-        }
-      }
+      const segmentAudio = mixedAudio
+        ? sliceAudioBuffer(
+            mixedAudio,
+            segmentStartMs - range.startMs,
+            segmentEndMs - range.startMs
+          )
+        : null;
 
-      let audioBuffer: AudioBuffer | null = null;
-      let canEncodeOpus = false;
-      if (options.includeAudio && codecs.audio) {
-        audioBuffer = await mixProjectAudioOffline(project, assets, 48000);
-        if (audioBuffer) {
-          const opusCheck = await AudioEncoder.isConfigSupported({
-            codec: 'opus',
+      if (options.format === 'mp4') {
+        if (!codecs.video) throw new Error('This browser cannot encode MP4 with WebCodecs.');
+        const avcPick = await pickAvcCodec(options);
+        const avcCodec = avcPick.codec;
+        const videoSamples: Array<{data: Uint8Array; duration: number; isSync: boolean}> = [];
+        let videoDescription: Uint8Array<ArrayBuffer> = new Uint8Array();
+        const encoderError = {value: null as Error | null};
+        const lastOutputAt = {value: performance.now()};
+        let encodedFrames = 0;
+        const videoEncoder = new VideoEncoder({
+          output: (chunk, meta) => {
+            lastOutputAt.value = performance.now();
+            encodedFrames += 1;
+            if (meta?.decoderConfig?.description) {
+              videoDescription = copyCodecDescription(meta.decoderConfig.description);
+            }
+            videoSamples.push({
+              data: copyEncodedChunk(chunk),
+              duration: Math.round(1_000_000 / options.fps),
+              isSync: chunk.type === 'key',
+            });
+          },
+          error: (err) => {
+            encoderError.value = err instanceof Error ? err : new Error(String(err));
+          },
+        });
+        videoEncoder.configure(avcPick.config);
+        try {
+          for (let frame = 0; frame < segmentRange.totalFrames; frame++) {
+            throwIfAborted(abortSignal);
+            if (encoderError.value) throw encoderError.value;
+            await waitForEncodeQueue(videoEncoder, abortSignal, lastOutputAt, 'H.264 encoding');
+            const tMs = segmentRange.startMs + frame * segmentRange.frameDurationMs;
+            await renderStageFrame(ctx, project, mediaCache, tMs, options.width, options.height, session);
+            const vf = new VideoFrame(canvas, {
+              timestamp: Math.round(frame * segmentRange.frameDurationMs * 1000),
+              duration: Math.round(segmentRange.frameDurationMs * 1000),
+            });
+            videoEncoder.encode(vf, {keyFrame: frame % keyframeEvery === 0});
+            vf.close();
+            emit({
+              status: 'rendering',
+              currentFrame: frame + 1,
+              totalFrames: segmentRange.totalFrames,
+              encodedFrames,
+              percent: Math.round(8 + (encodedFrames / segmentRange.totalFrames) * 78),
+              message: `Segment ${segmentIndex}/${segmentCount}: submitted ${frame + 1} / ${segmentRange.totalFrames}, encoded ${encodedFrames} / ${segmentRange.totalFrames}`,
+              warning: audioWarning,
+            });
+            await yieldToMainThread();
+          }
+          emit(
+            {
+              status: 'muxing',
+              currentFrame: segmentRange.totalFrames,
+              totalFrames: segmentRange.totalFrames,
+              encodedFrames,
+              percent: 88,
+              message: `Finalizing H.264 encoding (${Math.max(0, segmentRange.totalFrames - encodedFrames)} frames pending)...`,
+              warning: audioWarning,
+            },
+            true
+          );
+          await flushEncoder(videoEncoder, abortSignal, lastOutputAt, 'H.264 encoding');
+        } finally {
+          closeEncoder(videoEncoder);
+        }
+
+        let audioTrack: {
+          sampleRate: number;
+          numberOfChannels: number;
+          description: Uint8Array;
+          samples: Array<{data: Uint8Array; duration: number; isSync: boolean}>;
+        } | null = null;
+        if (segmentAudio && codecs.audio) {
+          const aacOk = await AudioEncoder.isConfigSupported({
+            codec: 'mp4a.40.2',
             sampleRate: 48000,
             numberOfChannels: 2,
             bitrate: 128000,
           });
-          canEncodeOpus = Boolean(opusCheck.supported);
+          if (!aacOk.supported) {
+            throw new Error('This browser cannot encode AAC audio for MP4. Turn off audio or export WebM with Opus.');
+          }
+          const audioSamples: Array<{data: Uint8Array; duration: number; isSync: boolean}> = [];
+          let audioDescription: Uint8Array<ArrayBuffer> = new Uint8Array();
+          const audioEncoder = new AudioEncoder({
+            output: (chunk, meta) => {
+              lastOutputAt.value = performance.now();
+              if (meta?.decoderConfig?.description) {
+                audioDescription = copyCodecDescription(meta.decoderConfig.description);
+              }
+              audioSamples.push({
+                data: copyEncodedChunk(chunk),
+                duration: 1024,
+                isSync: true,
+              });
+            },
+            error: (err) => {
+              encoderError.value = err instanceof Error ? err : new Error(String(err));
+            },
+          });
+          audioEncoder.configure({
+            codec: 'mp4a.40.2',
+            sampleRate: 48000,
+            numberOfChannels: 2,
+            bitrate: 128000,
+          });
+          try {
+            const ch0 = segmentAudio.getChannelData(0);
+            const ch1 = segmentAudio.numberOfChannels > 1 ? segmentAudio.getChannelData(1) : ch0;
+            for (let offset = 0; offset < segmentAudio.length; offset += 1024) {
+              throwIfAborted(abortSignal);
+              if (encoderError.value) throw encoderError.value;
+              await waitForEncodeQueue(audioEncoder, abortSignal, lastOutputAt, 'AAC encoding');
+              const count = Math.min(1024, segmentAudio.length - offset);
+              const planar = new Float32Array(1024 * 2);
+              planar.set(ch0.subarray(offset, offset + count), 0);
+              planar.set(ch1.subarray(offset, offset + count), 1024);
+              const audioData = new AudioData({
+                format: 'f32-planar',
+                sampleRate: 48000,
+                numberOfFrames: 1024,
+                numberOfChannels: 2,
+                timestamp: Math.round((offset / 48000) * 1_000_000),
+                data: planar,
+              });
+              audioEncoder.encode(audioData);
+              audioData.close();
+            }
+            emit(
+              {
+                status: 'muxing',
+                currentFrame: segmentRange.totalFrames,
+                totalFrames: segmentRange.totalFrames,
+                encodedFrames: segmentRange.totalFrames,
+                percent: 94,
+                message: 'Encoding AAC audio and writing MP4...',
+                warning: audioWarning,
+              },
+              true
+            );
+            await flushEncoder(audioEncoder, abortSignal, lastOutputAt, 'AAC encoding');
+          } finally {
+            closeEncoder(audioEncoder);
+          }
+          if (!audioDescription.byteLength) {
+            audioDescription = Uint8Array.of(0x11, 0x90);
+          }
+          audioTrack = {
+            sampleRate: 48000,
+            numberOfChannels: 2,
+            description: audioDescription,
+            samples: audioSamples,
+          };
         }
+
+        const blob = muxMp4File(
+          {
+            width: options.width,
+            height: options.height,
+            timescale: 1_000_000,
+            description: videoDescription,
+            samples: videoSamples,
+          },
+          audioTrack
+        );
+        const suffix = segmentCount > 1 ? `_part${String(segmentIndex).padStart(2, '0')}` : '';
+        return {
+          blob,
+          filename: `${safeBaseName}${suffix}.mp4`,
+          codecLabel: 'H.264',
+          audioIncluded: Boolean(audioTrack),
+        };
       }
 
-      const target = new ArrayBufferTarget();
+      if (!codecs.video) {
+        throw new Error('WebCodecs is unavailable.');
+      }
+
+      const webmPick = await pickWebmCodec(options);
+      const chosenCodec = webmPick.codec;
+      let canEncodeOpus = false;
+      if (segmentAudio && codecs.audio) {
+        const opusCheck = await AudioEncoder.isConfigSupported({
+          codec: 'opus',
+          sampleRate: 48000,
+          numberOfChannels: 2,
+          bitrate: 128000,
+        });
+        canEncodeOpus = Boolean(opusCheck.supported);
+      }
+
+      const sink = new PositionedByteSink();
       const muxer = new Muxer({
-        target,
+        target: new StreamTarget({
+          onData: (data, position) => sink.write(data, position),
+          chunked: true,
+        }),
         video: {
-          codec: chosenCodec === 'vp09.00.10.08' ? 'V_VP9' : 'V_VP8',
+          codec: chosenCodec === 'vp8' ? 'V_VP8' : 'V_VP9',
           width: options.width,
           height: options.height,
           frameRate: options.fps,
@@ -642,126 +1178,194 @@ export async function runStudioExport(
           : {}),
       });
 
+      const encoderError = {value: null as Error | null};
+      const lastOutputAt = {value: performance.now()};
+      let encodedFrames = 0;
       const videoEncoder = new VideoEncoder({
-        output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+        output: (chunk, meta) => {
+          lastOutputAt.value = performance.now();
+          encodedFrames += 1;
+          muxer.addVideoChunk(chunk, meta);
+        },
         error: (err) => {
-          throw err;
+          encoderError.value = err instanceof Error ? err : new Error(String(err));
         },
       });
+      videoEncoder.configure(webmPick.config);
 
-      videoEncoder.configure({
-        codec: chosenCodec,
-        width: options.width,
-        height: options.height,
-        bitrate: options.videoBitrateKbps * 1000,
-        framerate: options.fps,
-        alpha: options.alphaChannel ? 'keep' : 'discard',
-      });
-
-      for (let frame = 0; frame < totalFrames; frame++) {
-        const tMs = frame * frameDurationMs;
-        await renderStageFrame(ctx, project, mediaCache, tMs, options.width, options.height);
-        const timestampUs = Math.round(tMs * 1000);
-        const durationUs = Math.round(frameDurationMs * 1000);
-        const vf = new VideoFrame(canvas, {
-          timestamp: timestampUs,
-          duration: durationUs,
-          alpha: options.alphaChannel ? 'keep' : 'discard',
-        });
-        videoEncoder.encode(vf, {keyFrame: frame % options.fps === 0});
-        vf.close();
-
-        onProgress({
-          status: 'rendering',
-          currentFrame: frame + 1,
-          totalFrames,
-          percent: Math.round(((frame + 1) / totalFrames) * (canEncodeOpus ? 82 : 95)),
-          message: `Encoding ${chosenCodec === 'vp09.00.10.08' ? 'VP9' : 'VP8'} frame ${frame + 1} / ${totalFrames}`,
-        });
-
-        await yieldToMainThread();
-      }
-
-      await videoEncoder.flush();
-      videoEncoder.close();
-
-      if (canEncodeOpus && audioBuffer) {
-        onProgress({
-          status: 'muxing',
-          currentFrame: totalFrames,
-          totalFrames,
-          percent: 90,
-          message: 'Encoding Opus audio track & muxing WebM...',
-        });
-
-        const audioEncoder = new AudioEncoder({
-          output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-          error: (err) => {
-            throw err;
-          },
-        });
-        audioEncoder.configure({
-          codec: 'opus',
-          sampleRate: 48000,
-          numberOfChannels: 2,
-          bitrate: 128000,
-        });
-
-        const ch0 = audioBuffer.getChannelData(0);
-        const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-        const chunkFrames = 960 * 10;
-        for (let offset = 0; offset < audioBuffer.length; offset += chunkFrames) {
-          const count = Math.min(chunkFrames, audioBuffer.length - offset);
-          const planar = new Float32Array(count * 2);
-          planar.set(ch0.subarray(offset, offset + count), 0);
-          planar.set(ch1.subarray(offset, offset + count), count);
-          const audioData = new AudioData({
-            format: 'f32-planar',
-            sampleRate: 48000,
-            numberOfFrames: count,
-            numberOfChannels: 2,
-            timestamp: Math.round((offset / 48000) * 1_000_000),
-            data: planar,
+      try {
+        let audioCursor = 0;
+        const audioChunkFrames = 960 * 10;
+        let audioEncoder: AudioEncoder | null = null;
+        if (canEncodeOpus && segmentAudio) {
+          audioEncoder = new AudioEncoder({
+            output: (chunk, meta) => {
+              lastOutputAt.value = performance.now();
+              muxer.addAudioChunk(chunk, meta);
+            },
+            error: (err) => {
+              encoderError.value = err instanceof Error ? err : new Error(String(err));
+            },
           });
-          audioEncoder.encode(audioData);
-          audioData.close();
+          audioEncoder.configure({
+            codec: 'opus',
+            sampleRate: 48000,
+            numberOfChannels: 2,
+            bitrate: 128000,
+          });
         }
-        await audioEncoder.flush();
-        audioEncoder.close();
+
+        const encodeAudioUntil = async (timestampUs: number) => {
+          if (!audioEncoder || !segmentAudio) return;
+          const ch0 = segmentAudio.getChannelData(0);
+          const ch1 = segmentAudio.numberOfChannels > 1 ? segmentAudio.getChannelData(1) : ch0;
+          while (audioCursor < segmentAudio.length && Math.round((audioCursor / 48000) * 1_000_000) <= timestampUs) {
+            throwIfAborted(abortSignal);
+            if (encoderError.value) throw encoderError.value;
+            await waitForEncodeQueue(audioEncoder, abortSignal, lastOutputAt, 'Opus encoding');
+            const count = Math.min(audioChunkFrames, segmentAudio.length - audioCursor);
+            const planar = new Float32Array(count * 2);
+            planar.set(ch0.subarray(audioCursor, audioCursor + count), 0);
+            planar.set(ch1.subarray(audioCursor, audioCursor + count), count);
+            const audioData = new AudioData({
+              format: 'f32-planar',
+              sampleRate: 48000,
+              numberOfFrames: count,
+              numberOfChannels: 2,
+              timestamp: Math.round((audioCursor / 48000) * 1_000_000),
+              data: planar,
+            });
+            audioEncoder.encode(audioData);
+            audioData.close();
+            audioCursor += count;
+          }
+        };
+
+        for (let frame = 0; frame < segmentRange.totalFrames; frame++) {
+          throwIfAborted(abortSignal);
+          if (encoderError.value) throw encoderError.value;
+          const timestampUs = Math.round(frame * segmentRange.frameDurationMs * 1000);
+          await encodeAudioUntil(timestampUs);
+          await waitForEncodeQueue(videoEncoder, abortSignal, lastOutputAt, 'Video encoding');
+          const tMs = segmentRange.startMs + frame * segmentRange.frameDurationMs;
+          await renderStageFrame(ctx, project, mediaCache, tMs, options.width, options.height, session);
+          const vf = new VideoFrame(canvas, {
+            timestamp: timestampUs,
+            duration: Math.round(segmentRange.frameDurationMs * 1000),
+            alpha: options.alphaChannel ? 'keep' : 'discard',
+          });
+          videoEncoder.encode(vf, {keyFrame: frame % keyframeEvery === 0});
+          vf.close();
+          emit({
+            status: 'rendering',
+            currentFrame: frame + 1,
+            totalFrames: segmentRange.totalFrames,
+            encodedFrames,
+            percent: Math.round(8 + (encodedFrames / segmentRange.totalFrames) * (canEncodeOpus ? 74 : 84)),
+            message: `Segment ${segmentIndex}/${segmentCount}: submitted ${frame + 1} / ${segmentRange.totalFrames}, encoded ${encodedFrames} / ${segmentRange.totalFrames}`,
+            warning: audioWarning,
+          });
+          await yieldToMainThread();
+        }
+
+        emit(
+          {
+            status: 'muxing',
+            currentFrame: segmentRange.totalFrames,
+            totalFrames: segmentRange.totalFrames,
+            encodedFrames,
+            percent: canEncodeOpus ? 84 : 92,
+            message: `Finalizing ${chosenCodec === 'vp8' ? 'VP8' : 'VP9'} encoding (${Math.max(0, segmentRange.totalFrames - encodedFrames)} frames pending)...`,
+            warning: audioWarning,
+          },
+          true
+        );
+        await flushEncoder(videoEncoder, abortSignal, lastOutputAt, 'Video encoding');
+
+        if (audioEncoder && segmentAudio) {
+          await encodeAudioUntil(Number.POSITIVE_INFINITY);
+          emit(
+            {
+              status: 'muxing',
+              currentFrame: segmentRange.totalFrames,
+              totalFrames: segmentRange.totalFrames,
+              encodedFrames: segmentRange.totalFrames,
+              percent: 94,
+              message: 'Encoding Opus audio track & muxing WebM...',
+              warning: audioWarning,
+            },
+            true
+          );
+          await flushEncoder(audioEncoder, abortSignal, lastOutputAt, 'Opus encoding');
+          closeEncoder(audioEncoder);
+        }
+      } finally {
+        closeEncoder(videoEncoder);
       }
 
       muxer.finalize();
-      const blob = new Blob([target.buffer], {type: 'video/webm'});
-      const url = URL.createObjectURL(blob);
-      const done: ExportProgress = {
-        status: 'complete',
-        currentFrame: totalFrames,
-        totalFrames,
-        percent: 100,
-        message: `WebM (${chosenCodec === 'vp09.00.10.08' ? 'VP9' : 'VP8'}${canEncodeOpus ? ' + Opus' : ''}) export complete.`,
-        outputUrl: url,
-        outputFilename: `${safeBaseName}.webm`,
-        outputBytes: blob.size,
-        elapsedMs: Math.round(performance.now() - startTime),
+      const blob = new Blob([bytesToBlobPart(sink.toUint8Array())], {type: 'video/webm'});
+      const suffix = segmentCount > 1 ? `_part${String(segmentIndex).padStart(2, '0')}` : '';
+      return {
+        blob,
+        filename: `${safeBaseName}${suffix}.webm`,
+        codecLabel: chosenCodec === 'vp8' ? 'VP8' : 'VP9',
         audioIncluded: canEncodeOpus,
       };
-      triggerBrowserDownload(url, done.outputFilename!);
-      onProgress(done);
-      return done;
-    }
+    };
 
-    if (!options.allowSilentFallback) {
-      const blocked: ExportProgress = {
-        status: 'error',
-        currentFrame: 0,
-        totalFrames: 0,
-        percent: 0,
-        message:
-          'WebCodecs is unavailable. Confirm the MediaRecorder fallback to continue; audio is included only when the browser can capture a mixed audio track.',
-        usedFallback: true,
-      };
-      onProgress(blocked);
-      return blocked;
+    if (options.format === 'webm' || options.format === 'mp4') {
+      if (!codecs.video) {
+        if (options.format === 'mp4') {
+          throw new Error('MP4 export needs WebCodecs H.264. Use WebM, GIF, or a PNG sequence on this browser.');
+        }
+        if (!options.allowSilentFallback) {
+          const blocked: ExportProgress = {
+            status: 'error',
+            currentFrame: 0,
+            totalFrames: 0,
+            percent: 0,
+            message:
+              'WebCodecs is unavailable. Confirm the MediaRecorder fallback to continue; audio is included only when the browser can capture a mixed audio track.',
+            usedFallback: true,
+          };
+          emit(blocked, true);
+          return blocked;
+        }
+      } else {
+        const segments: Array<{startMs: number; endMs: number}> = [];
+        if (segmentMs > 0) {
+          for (let start = range.startMs; start < range.endMs; start += segmentMs) {
+            segments.push({startMs: start, endMs: Math.min(range.endMs, start + segmentMs)});
+          }
+        } else {
+          segments.push({startMs: range.startMs, endMs: range.endMs});
+        }
+
+        const parts: Array<{path: string; data: Uint8Array}> = [];
+        let lastResult: {blob: Blob; filename: string; codecLabel: string; audioIncluded: boolean} | null = null;
+        for (let i = 0; i < segments.length; i++) {
+          lastResult = await exportVideoBlob(segments[i].startMs, segments[i].endMs, i + 1, segments.length);
+          if (segments.length > 1) {
+            parts.push({path: lastResult.filename, data: new Uint8Array(await lastResult.blob.arrayBuffer())});
+          }
+        }
+        if (!lastResult) throw new Error('Export produced no video.');
+        const blob = segments.length > 1 ? createZipArchive(parts) : lastResult.blob;
+        const filename = segments.length > 1 ? `${safeBaseName}_segments.zip` : lastResult.filename;
+        const done = finishDownload(
+          blob,
+          filename,
+          startTime,
+          range.totalFrames,
+          segments.length > 1
+            ? `${segments.length} ${options.format.toUpperCase()} segments exported as a ZIP archive.`
+            : `${options.format === 'mp4' ? 'MP4' : 'WebM'} (${lastResult.codecLabel}${lastResult.audioIncluded ? (options.format === 'mp4' ? ' + AAC' : ' + Opus') : ''}) export complete.`,
+          {audioIncluded: lastResult.audioIncluded, warning: audioWarning}
+        );
+        emit(done, true);
+        return done;
+      }
     }
 
     const recordCanvas =
@@ -802,53 +1406,54 @@ export async function runStudioExport(
     });
 
     recorder.start();
-    for (let frame = 0; frame < totalFrames; frame++) {
+    for (let frame = 0; frame < range.totalFrames; frame++) {
+      throwIfAborted(abortSignal);
       if (canvas instanceof HTMLCanvasElement) {
-        await renderStageFrame(recordCtx, project, mediaCache, frame * frameDurationMs, options.width, options.height);
+        await renderStageFrame(recordCtx, project, mediaCache, range.startMs + frame * range.frameDurationMs, options.width, options.height, session);
       } else {
-        await renderStageFrame(ctx, project, mediaCache, frame * frameDurationMs, options.width, options.height);
+        await renderStageFrame(ctx, project, mediaCache, range.startMs + frame * range.frameDurationMs, options.width, options.height, session);
         recordCtx.clearRect(0, 0, options.width, options.height);
         recordCtx.drawImage(canvas, 0, 0);
       }
-      onProgress({
+      emit({
         status: 'rendering',
         currentFrame: frame + 1,
-        totalFrames,
-        percent: Math.round(((frame + 1) / totalFrames) * 95),
-        message: `Recording frame ${frame + 1} / ${totalFrames}${audioIncluded ? ' with mixed audio' : ' (video only)'}`,
+        totalFrames: range.totalFrames,
+        encodedFrames: frame + 1,
+        percent: Math.round(((frame + 1) / range.totalFrames) * 95),
+        message: `Recording frame ${frame + 1} / ${range.totalFrames}${audioIncluded ? ' with mixed audio' : ' (video only)'}`,
+        warning: audioWarning,
       });
-      await new Promise((r) => setTimeout(r, frameDurationMs));
+      await new Promise((r) => setTimeout(r, range.frameDurationMs));
     }
     recorder.stop();
     const blob = await stopped;
-    const url = URL.createObjectURL(blob);
-    const done: ExportProgress = {
-      status: 'complete',
-      currentFrame: totalFrames,
-      totalFrames,
-      percent: 100,
-      message: audioIncluded
+    const done = finishDownload(
+      blob,
+      `${safeBaseName}.webm`,
+      startTime,
+      range.totalFrames,
+      audioIncluded
         ? 'WebM export complete (MediaRecorder fallback with mixed audio).'
         : 'WebM export complete (MediaRecorder fallback, video only).',
-      outputUrl: url,
-      outputFilename: `${safeBaseName}.webm`,
-      outputBytes: blob.size,
-      elapsedMs: Math.round(performance.now() - startTime),
-      usedFallback: true,
-      audioIncluded,
-    };
-    triggerBrowserDownload(url, done.outputFilename!);
-    onProgress(done);
+      {usedFallback: true, audioIncluded, warning: audioWarning}
+    );
+    emit(done, true);
     return done;
   } catch (err) {
+    const cancelled = err instanceof Error && (err.name === 'AbortError' || err.message === 'Export cancelled.');
     const failed: ExportProgress = {
-      status: 'error',
+      status: cancelled ? 'cancelled' : 'error',
       currentFrame: 0,
       totalFrames: 0,
       percent: 0,
-      message: err instanceof Error ? err.message : 'Export failed unexpectedly.',
+      message: cancelled
+        ? 'Export cancelled. No file was written.'
+        : err instanceof Error
+          ? err.message
+          : 'Export failed unexpectedly.',
     };
-    onProgress(failed);
+    emit(failed, true);
     return failed;
   } finally {
     disposeForgeRenderer();

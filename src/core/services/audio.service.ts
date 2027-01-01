@@ -339,11 +339,25 @@ export class TimelineAudioEngine {
   }
 }
 
+export interface AudioMixResult {
+  buffer: AudioBuffer | null;
+  skippedClipNames: string[];
+}
+
 export async function mixProjectAudioOffline(
   project: {durationMs: number; tracks: Track[]; clips: Clip[]},
   assets: AssetRecord[],
   sampleRate = 48000
 ): Promise<AudioBuffer | null> {
+  const mixed = await mixProjectAudioOfflineDetailed(project, assets, sampleRate);
+  return mixed.buffer;
+}
+
+export async function mixProjectAudioOfflineDetailed(
+  project: {durationMs: number; tracks: Track[]; clips: Clip[]},
+  assets: AssetRecord[],
+  sampleRate = 48000
+): Promise<AudioMixResult> {
   const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
   const hasSolo = project.tracks.some((t) => t.solo);
   const audioClips = project.clips.filter((c) => {
@@ -354,15 +368,19 @@ export async function mixProjectAudioOffline(
     return true;
   });
 
-  if (audioClips.length === 0) return null;
+  if (audioClips.length === 0) return {buffer: null, skippedClipNames: []};
 
   const totalSamples = Math.ceil((project.durationMs / 1000) * sampleRate);
   const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
   const assetMap = new Map(assets.map((a) => [a.id, a]));
+  const skippedClipNames: string[] = [];
 
   for (const clip of audioClips) {
     const asset = assetMap.get(clip.assetId!);
-    if (!asset?.srcUrl) continue;
+    if (!asset?.srcUrl) {
+      skippedClipNames.push(clip.name);
+      continue;
+    }
     try {
       const res = await fetch(asset.srcUrl);
       const arr = await res.arrayBuffer();
@@ -412,12 +430,12 @@ export async function mixProjectAudioOffline(
       gain.connect(offline.destination);
       src.start(clip.startTimeMs / 1000, clip.inPointMs / 1000, audibleDurationMs / 1000);
     } catch {
-      // Skip unreadable audio clip
+      skippedClipNames.push(clip.name);
     }
   }
 
   const mixed = await offline.startRendering();
-  return applyMasterHeadroom(mixed);
+  return {buffer: applyMasterHeadroom(mixed), skippedClipNames};
 }
 
 export const timelineAudioEngine = new TimelineAudioEngine();

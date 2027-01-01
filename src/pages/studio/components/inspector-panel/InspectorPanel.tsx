@@ -789,6 +789,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             </div>
 
+            {selectedClip.poseKeys && selectedClip.poseKeys.length > 0 && (
+              <div
+                className="flex flex-col gap-1.5 pt-3 border-t"
+                style={{borderColor: 'var(--border-hairline)'}}
+              >
+                <span className="text-xs font-semibold" style={{color: 'var(--text-primary)'}}>
+                  Pose Sequence
+                </span>
+                <p className="text-[11px]" style={{color: 'var(--text-secondary)'}}>
+                  {selectedClip.poseKeys.length} pose changes on this clip. Preview and export switch
+                  images from these timed keys.
+                </p>
+              </div>
+            )}
+
             {(selectedClip.kind === 'image' || selectedClip.kind === 'gif') && (
               <div
                 className="flex flex-col gap-2.5 pt-3 border-t"

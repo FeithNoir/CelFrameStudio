@@ -94,7 +94,7 @@ Errors name the problem and the recovery. A project file dropped on the Media Bi
 
 Export resolution labels distinguish **Draft 720p** from the project’s full canvas size.
 
-Export progress uses `role="status"` and `aria-live="polite"`, with `data-export-status` and `data-export-percent` for the current phase.
+Export progress uses `role="status"` and `aria-live="polite"`, with `data-export-status` and `data-export-percent` for the current phase. The status text names submitted frames and encoded frames, and a running export exposes **Cancel Export**.
 
 ## 9. Accessibility Floor
 
